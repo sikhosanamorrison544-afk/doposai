@@ -346,13 +346,20 @@ def create_trial_subscription(
     return sub
 
 
-def sync_tenant_firestore_after_register(db: Session, tenant_id: int) -> None:
+def sync_tenant_firestore_after_register(
+    db: Session,
+    tenant_id: int,
+    *,
+    payment_verified: bool = False,
+) -> None:
     """Background Firestore sync after account registration (non-blocking HTTP)."""
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).first()
     if not tenant:
         return
     sub = get_or_create_subscription(db, tenant)
-    _sync_tenant_and_firestore(db, tenant, sub, sync_firestore=True)
+    _sync_tenant_and_firestore(
+        db, tenant, sub, payment_verified=payment_verified, sync_firestore=True
+    )
     db.commit()
 
 
@@ -671,6 +678,8 @@ def platform_grant_subscription(
     trial_days: int = TRIAL_DAYS_DEFAULT,
     operator_username: str = "platform",
     note: Optional[str] = None,
+    commit: bool = True,
+    sync_firestore: bool = True,
 ) -> Dict[str, Any]:
     """Platform owner: manually activate a paid plan or extend trial (no Paynow)."""
     plan = (plan or "starter").lower()
@@ -713,9 +722,16 @@ def platform_grant_subscription(
         )
         _log(db, tenant.id, "platform_grant_subscription", desc)
 
-    _sync_tenant_and_firestore(db, tenant, sub, payment_verified=(mode == "active"))
-    db.commit()
-    db.refresh(sub)
+    _sync_tenant_and_firestore(
+        db,
+        tenant,
+        sub,
+        payment_verified=(mode == "active"),
+        sync_firestore=sync_firestore,
+    )
+    if commit:
+        db.commit()
+        db.refresh(sub)
     return subscription_status_payload(db, tenant)
 
 
@@ -751,6 +767,8 @@ def grant_complimentary_access(
     permanent: bool = False,
     operator_user_id: Optional[int] = None,
     operator_username: str = "platform",
+    commit: bool = True,
+    sync_firestore: bool = True,
 ) -> ComplimentaryAccessGrant:
     """Create a complimentary entitlement without creating any payment record.
 
@@ -814,9 +832,11 @@ def grant_complimentary_access(
     )
     _log(db, tenant.id, "complimentary_grant_created", desc)
     db.flush()
-    _sync_tenant_and_firestore(db, tenant, sub, payment_verified=False)
-    db.commit()
-    db.refresh(grant)
+    if sync_firestore:
+        _sync_tenant_and_firestore(db, tenant, sub, payment_verified=False)
+    if commit:
+        db.commit()
+        db.refresh(grant)
     return grant
 
 

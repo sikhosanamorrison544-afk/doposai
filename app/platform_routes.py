@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,9 @@ from .billing.features import resolve_effective_plan
 from .billing.models import BillingLog, ComplimentaryAccessGrant, Subscription, SubscriptionPayment
 from .billing.plans import VALID_PLANS
 from .billing.service import VALID_COMPLIMENTARY_REASONS
+from .deferred_tasks import run_in_background
+from . import tenant_provision
+from .saas_auth_routes import _register_cloud_sync
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +156,155 @@ def _platform_audit(
 def platform_access_check(current_user: User = Depends(auth.get_current_active_user)):
     """For UI: whether the logged-in user may open the platform tenants page."""
     return {"is_platform_owner": is_platform_owner_user(current_user)}
+
+
+class PlatformCreateTenantBody(BaseModel):
+    business_name: str = Field(..., min_length=2, max_length=120)
+    owner_name: str = Field(..., min_length=2, max_length=120)
+    business_phone: str = Field(..., min_length=6, max_length=32)
+    business_email: Optional[EmailStr] = None
+    admin_email: EmailStr
+    admin_password: str = Field(..., min_length=8, max_length=128)
+    initial_access: str = Field(..., pattern="^(trial|complimentary)$")
+    trial_days: Optional[int] = Field(default=None, ge=1, le=365)
+    plan: str = Field(default="pro")
+    complimentary_reason: Optional[str] = Field(default=None, max_length=40)
+    complimentary_note: Optional[str] = Field(default=None, max_length=1000)
+    complimentary_permanent: bool = False
+    complimentary_duration_days: Optional[int] = Field(default=None, ge=1, le=3650)
+
+
+@router.post("/tenants")
+def platform_create_tenant(
+    request: Request,
+    body: PlatformCreateTenantBody,
+    db: Session = Depends(get_db),
+    operator: User = Depends(require_platform_owner),
+):
+    """Platform owner: provision a new business and its first administrator."""
+    _rate_limit(request, "platform_create_tenant", max_calls=30, window_sec=300)
+    try:
+        _validate_password(body.admin_password)
+    except HTTPException:
+        raise
+    mode = body.initial_access.strip().lower()
+    if mode == "trial":
+        entitlement = tenant_provision.EntitlementSpec(
+            mode="trial",
+            trial_days=body.trial_days,
+        )
+    else:
+        reason = (body.complimentary_reason or "support").strip().lower()
+        entitlement = tenant_provision.EntitlementSpec(
+            mode="complimentary",
+            plan=(body.plan or "pro").lower(),
+            complimentary_reason=reason,
+            complimentary_note=body.complimentary_note,
+            complimentary_permanent=body.complimentary_permanent,
+            complimentary_duration_days=body.complimentary_duration_days,
+        )
+    try:
+        outcome = tenant_provision.provision_new_business(
+            db,
+            business_name=body.business_name,
+            owner_name=body.owner_name,
+            business_phone=body.business_phone,
+            admin_email=body.admin_email,
+            admin_password=body.admin_password,
+            business_email=str(body.business_email) if body.business_email else None,
+            entitlement=entitlement,
+            provision_source="platform_owner",
+            actor_user_id=operator.id,
+            actor_username=operator.username,
+        )
+    except tenant_provision.ProvisionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Platform tenant provision failed before commit")
+        raise HTTPException(status_code=500, detail="Could not provision business") from exc
+
+    audit_value = {
+        "business_name": outcome.tenant.name,
+        "tenant_uid": outcome.tenant_uid,
+        "admin_user_id": outcome.admin_user.id,
+        "admin_username": outcome.admin_user.username,
+        "admin_email": outcome.admin_user.email,
+        "initial_access": outcome.entitlement_mode,
+        "plan": entitlement.plan if mode == "complimentary" else None,
+        "trial_days": body.trial_days if mode == "trial" else None,
+        "complimentary_grant_id": outcome.complimentary_grant_id,
+        "provision_source": "platform_owner",
+    }
+    _platform_audit(
+        db,
+        operator=operator,
+        action="tenant.provision",
+        entity_type="tenant",
+        entity_id=outcome.tenant.id,
+        old_value=None,
+        new_value=audit_value,
+        tenant_id=outcome.tenant.id,
+        request=request,
+    )
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Platform tenant provision commit failed")
+        raise HTTPException(status_code=500, detail="Could not provision business") from exc
+
+    db.refresh(outcome.tenant)
+    db.refresh(outcome.admin_user)
+    sub_payload = outcome.subscription_payload(db)
+
+    if outcome.firestore_security_payload:
+        run_in_background(
+            "platform-provision-firestore",
+            _register_cloud_sync,
+            outcome.tenant.id,
+            outcome.tenant_uid,
+            outcome.firestore_security_payload,
+        )
+
+    logger.info(
+        "PLATFORM PROVISION: operator=%s tenant_id=%s uid=%s admin_id=%s mode=%s",
+        operator.username,
+        outcome.tenant.id,
+        outcome.tenant_uid,
+        outcome.admin_user.id,
+        outcome.entitlement_mode,
+    )
+
+    return {
+        "ok": True,
+        "tenant": {
+            "id": outcome.tenant.id,
+            "tenant_uid": outcome.tenant_uid,
+            "business_name": outcome.tenant.name,
+            "owner_name": outcome.tenant.owner_name,
+            "email": outcome.tenant.email,
+            "phone": outcome.tenant.phone,
+            "is_active": bool(outcome.tenant.is_active),
+            "subscription_status": outcome.tenant.subscription_status,
+            "trial_ends_at": (
+                outcome.tenant.trial_ends_at.isoformat() + "Z"
+                if outcome.tenant.trial_ends_at
+                else None
+            ),
+        },
+        "admin_user": {
+            "id": outcome.admin_user.id,
+            "username": outcome.admin_user.username,
+            "email": outcome.admin_user.email,
+            "full_name": outcome.admin_user.full_name,
+            "role": outcome.admin_user.role,
+            "tenant_id": outcome.admin_user.tenant_id,
+        },
+        "entitlement_mode": outcome.entitlement_mode,
+        "complimentary_grant_id": outcome.complimentary_grant_id,
+        "subscription": sub_payload,
+    }
 
 
 @router.get("/tenants", response_model=List[PlatformTenantRow])
@@ -412,8 +564,30 @@ def _require_tenant(db: Session, tenant_id: int) -> Tenant:
     return tenant
 
 
+def _platform_grant_subscription_firestore(tenant_id: int, *, payment_verified: bool) -> None:
+    """Push committed subscription state to Firestore (off the HTTP thread)."""
+    from .database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        billing_service.sync_tenant_firestore_after_register(
+            db, tenant_id, payment_verified=payment_verified
+        )
+    except Exception as exc:
+        logger.warning(
+            "Platform grant Firestore sync failed for tenant_id=%s: %s",
+            tenant_id,
+            exc,
+            exc_info=True,
+        )
+        db.rollback()
+    finally:
+        db.close()
+
+
 @router.post("/tenants/{tenant_id}/subscription/grant")
 def platform_grant_tenant_subscription(
+    request: Request,
     tenant_id: int,
     body: PlatformGrantSubscriptionBody,
     db: Session = Depends(get_db),
@@ -427,6 +601,8 @@ def platform_grant_tenant_subscription(
             status_code=400,
             detail=f"plan must be one of: {', '.join(VALID_PLANS)}",
         )
+    mode = (body.grant_mode or "active").strip().lower()
+    cycle = (body.billing_cycle or "monthly").strip().lower()
     try:
         payload = billing_service.platform_grant_subscription(
             db,
@@ -438,16 +614,62 @@ def platform_grant_tenant_subscription(
             trial_days=body.trial_days,
             operator_username=operator.username,
             note=body.note,
+            commit=False,
+            sync_firestore=False,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+    audit_new: Dict[str, Any] = {
+        "tenant_id": tenant.id,
+        "grant_mode": mode,
+        "plan": plan,
+        "billing_cycle": cycle,
+    }
+    if mode == "trial":
+        audit_new["trial_days"] = int(body.trial_days)
+    else:
+        if body.duration_days is not None:
+            audit_new["duration_days"] = int(body.duration_days)
+        else:
+            audit_new["duration_days"] = 365 if cycle == "yearly" else 30
+    if body.note and body.note.strip():
+        audit_new["note"] = body.note.strip()[:500]
+
+    try:
+        _platform_audit(
+            db,
+            operator=operator,
+            action="subscription.grant",
+            entity_type="tenant",
+            entity_id=tenant.id,
+            old_value=None,
+            new_value=audit_new,
+            tenant_id=tenant.id,
+            request=request,
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Platform subscription grant commit failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not grant subscription",
+        ) from exc
+
+    run_in_background(
+        "platform-subscription-grant-firestore",
+        _platform_grant_subscription_firestore,
+        tenant.id,
+        payment_verified=(mode == "active"),
+    )
 
     logger.warning(
         "PLATFORM GRANT: operator=%s tenant_id=%s plan=%s mode=%s",
         operator.username,
         tenant_id,
         plan,
-        body.grant_mode,
+        mode,
     )
     return {"ok": True, "subscription": payload}
 
@@ -599,6 +821,171 @@ def platform_overview(
 
 class TenantStatusBody(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class PlatformPatchTenantProfileBody(BaseModel):
+    """Platform-owner update of business contact profile (Tenant row only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    owner_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    phone: Optional[str] = Field(default=None, min_length=6, max_length=32)
+    email: Optional[EmailStr] = Field(default=None, max_length=120)
+
+
+def _assert_tenant_contact_email_available(
+    db: Session, *, email_norm: str, exclude_tenant_id: int
+) -> None:
+    existing = (
+        db.query(Tenant)
+        .filter(
+            Tenant.id != exclude_tenant_id,
+            Tenant.email.isnot(None),
+            func.lower(Tenant.email) == email_norm,
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail="A business with this contact email already exists",
+        )
+
+
+def _sync_primary_store_settings_profile(
+    db: Session, tenant: Tenant, *, name_updated: bool, phone_updated: bool
+) -> None:
+    """Keep first StoreSettings row aligned with tenant contact fields (provision mirror)."""
+    if not name_updated and not phone_updated:
+        return
+    ss = (
+        db.query(StoreSettings)
+        .filter(StoreSettings.tenant_id == tenant.id)
+        .order_by(StoreSettings.id.asc())
+        .first()
+    )
+    if not ss:
+        return
+    if name_updated:
+        ss.store_name = tenant.name
+    if phone_updated:
+        ss.store_phone = tenant.phone
+
+
+@router.patch("/tenants/{tenant_id}")
+def platform_patch_tenant_profile(
+    tenant_id: int,
+    request: Request,
+    body: PlatformPatchTenantProfileBody,
+    db: Session = Depends(get_db),
+    operator: User = Depends(require_platform_owner),
+):
+    """Update business profile fields on an existing tenant (not subscription or admins)."""
+    tenant = _require_tenant(db, tenant_id)
+    fields_set = body.model_fields_set
+    if not fields_set:
+        raise HTTPException(status_code=400, detail="No fields to update")
+
+    old_snapshot: Dict[str, Any] = {}
+    new_snapshot: Dict[str, Any] = {}
+
+    if "name" in fields_set:
+        name = (body.name or "").strip()
+        if len(name) < 2:
+            raise HTTPException(status_code=400, detail="Business name is too short")
+        old_snapshot["name"] = tenant.name
+        new_snapshot["name"] = name
+        tenant.name = name
+
+    if "owner_name" in fields_set:
+        if body.owner_name is None or str(body.owner_name).strip() == "":
+            old_snapshot["owner_name"] = tenant.owner_name
+            new_snapshot["owner_name"] = None
+            tenant.owner_name = None
+        else:
+            owner_name = str(body.owner_name).strip()
+            if len(owner_name) < 2:
+                raise HTTPException(status_code=400, detail="Owner name is too short")
+            old_snapshot["owner_name"] = tenant.owner_name
+            new_snapshot["owner_name"] = owner_name
+            tenant.owner_name = owner_name
+
+    if "phone" in fields_set:
+        if body.phone is None or str(body.phone).strip() == "":
+            old_snapshot["phone"] = tenant.phone
+            new_snapshot["phone"] = None
+            tenant.phone = None
+        else:
+            phone = str(body.phone).strip()
+            if len(phone) < 6:
+                raise HTTPException(
+                    status_code=400, detail="Business phone must be at least 6 characters"
+                )
+            old_snapshot["phone"] = tenant.phone
+            new_snapshot["phone"] = phone
+            tenant.phone = phone
+
+    if "email" in fields_set:
+        if body.email is None:
+            old_snapshot["email"] = tenant.email
+            new_snapshot["email"] = None
+            tenant.email = None
+        else:
+            email_norm = str(body.email).strip().lower()
+            if email_norm != (tenant.email or "").strip().lower():
+                _assert_tenant_contact_email_available(
+                    db, email_norm=email_norm, exclude_tenant_id=tenant.id
+                )
+            old_snapshot["email"] = tenant.email
+            new_snapshot["email"] = email_norm
+            tenant.email = email_norm
+
+    _sync_primary_store_settings_profile(
+        db,
+        tenant,
+        name_updated="name" in fields_set,
+        phone_updated="phone" in fields_set,
+    )
+
+    _platform_audit(
+        db,
+        operator=operator,
+        action="tenant.profile_update",
+        entity_type="tenant",
+        entity_id=tenant.id,
+        old_value=old_snapshot,
+        new_value=new_snapshot,
+        tenant_id=tenant.id,
+        request=request,
+    )
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Platform tenant profile update commit failed")
+        raise HTTPException(status_code=500, detail="Could not update business profile") from exc
+
+    db.refresh(tenant)
+    logger.info(
+        "PLATFORM PROFILE UPDATE: operator=%s tenant_id=%s fields=%s",
+        operator.username,
+        tenant.id,
+        sorted(old_snapshot.keys()),
+    )
+    return {
+        "ok": True,
+        "tenant": {
+            "id": tenant.id,
+            "tenant_uid": tenant.tenant_uid,
+            "business_name": tenant.name,
+            "owner_name": tenant.owner_name,
+            "phone": tenant.phone,
+            "email": tenant.email,
+            "is_active": bool(tenant.is_active),
+            "subscription_status": tenant.subscription_status,
+        },
+    }
 
 
 @router.get("/tenants/{tenant_id}")

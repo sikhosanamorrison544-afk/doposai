@@ -778,6 +778,28 @@ body.page-overview .overview-quick-action:focus-visible {
     box-shadow: 0 0 0 2px var(--ov-accent-soft);
 }
 
+body.page-overview .overview-quick-action--platform {
+    flex-direction: column;
+    align-items: flex-start;
+    border-color: rgba(34, 197, 94, 0.45);
+    background: rgba(34, 197, 94, 0.12);
+}
+
+body.page-overview .overview-quick-action--platform:hover,
+body.page-overview .overview-quick-action--platform:focus-visible {
+    border-color: rgba(34, 197, 94, 0.75);
+    box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+}
+
+body.page-overview .overview-quick-action-sub {
+    display: block;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--ov-muted) !important;
+    margin-top: 2px;
+}
+
 body.page-overview .ov-badge {
     display: inline-flex;
     align-items: center;

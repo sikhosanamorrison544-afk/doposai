@@ -752,6 +752,28 @@
             background: rgba(239, 68, 68, 0.1);
             color: #b91c1c;
         }
+        .grant-entitlement-panel {
+            margin: 10px 0 12px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: #f1f5f9;
+            border: 1px solid #e2e8f0;
+            font-size: 12.5px;
+            line-height: 1.5;
+            color: #334155;
+        }
+        .grant-entitlement-panel strong { color: #0f172a; }
+        .grant-entitlement-panel ul {
+            margin: 6px 0 0;
+            padding-left: 1.1rem;
+        }
+        html.theme-dark .grant-entitlement-panel {
+            background: #1e293b;
+            border-color: #334155;
+            color: #cbd5e1;
+        }
+        html.theme-dark .grant-entitlement-panel strong { color: #f1f5f9; }
+
         .reset-modal .modal-msg.success {
             background: rgba(34, 197, 94, 0.1);
             color: #15803d;
@@ -773,6 +795,89 @@
             border: none;
             cursor: pointer;
             transition: background 0.15s ease;
+        }
+
+        /* ── Business onboarding wizard ─────────────────────────────── */
+        .onboard-wizard-modal {
+            max-width: min(100%, 520px);
+            max-height: min(92vh, 720px);
+            overflow-y: auto;
+        }
+        .onboard-steps {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 10px;
+            margin: 0 0 18px;
+            padding: 0;
+            list-style: none;
+            font-size: 11px;
+            font-weight: 600;
+            color: rgba(26, 26, 26, 0.5);
+        }
+        .onboard-steps li {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .onboard-steps li::after {
+            content: "›";
+            margin-left: 4px;
+            opacity: 0.45;
+        }
+        .onboard-steps li:last-child::after { content: none; }
+        .onboard-steps li.is-active { color: #1a1a2e; }
+        .onboard-steps li.is-done { color: #15803d; }
+        .onboard-step-panel { display: none; }
+        .onboard-step-panel.is-visible { display: block; }
+        .onboard-wizard-nav {
+            margin-top: 18px;
+        }
+        .onboard-wizard-nav .confirm-primary {
+            background: #1a1a2e;
+            color: #fff;
+        }
+        .onboard-wizard-nav .confirm-primary:hover:not(:disabled) {
+            background: #2d3748;
+        }
+        .onboard-review dl {
+            margin: 0;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        .onboard-review dt {
+            font-weight: 600;
+            margin-top: 10px;
+            color: rgba(26, 26, 26, 0.75);
+        }
+        .onboard-review dd { margin: 4px 0 0; }
+        .onboard-access-panel { margin-top: 8px; }
+        .onboard-access-panel[hidden] { display: none !important; }
+        .onboard-check-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            margin-top: 14px;
+            font-size: 13px;
+            line-height: 1.45;
+        }
+        .onboard-check-row input { margin-top: 3px; }
+        .onboard-result-card {
+            font-size: 13px;
+            line-height: 1.55;
+            padding: 12px 14px;
+            border-radius: 8px;
+            background: rgba(34, 197, 94, 0.08);
+            border: 1px solid rgba(34, 197, 94, 0.25);
+        }
+        .onboard-network-warn {
+            margin-top: 10px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            font-size: 12px;
+            line-height: 1.45;
+            background: rgba(245, 158, 11, 0.12);
+            color: #92400e;
+            border: 1px solid rgba(245, 158, 11, 0.35);
         }
 
         .reset-modal .actions .cancel {
@@ -972,6 +1077,7 @@
                 <section id="section-businesses" class="platform-section">
                     <div class="platform-filter-row">
                         <input type="search" id="business-search" placeholder="Search businesses…">
+                        <button type="button" id="open-onboard-wizard-btn" class="platform-btn platform-btn--secondary" style="background:#1a1a2e;color:#fff;border:none;white-space:nowrap;">Register business</button>
                     </div>
                     <div id="platform-table-container" class="platform-table-card">
                         <div class="platform-table-scroll">
@@ -1053,7 +1159,7 @@
                 </section>
 
                 <section id="section-subscriptions" class="platform-section">
-                    <p class="platform-kv" style="margin-bottom:12px;">Subscription status is derived from paid, trial, and complimentary entitlements. Open a business for full history.</p>
+                    <p class="platform-kv" style="margin-bottom:12px;">Subscription status is derived from paid, trial, and complimentary entitlements. Use <strong>Grant subscription</strong> or <strong>Revoke subscription</strong> below, or the same actions under <strong>Businesses → Actions</strong>.</p>
                     <div class="platform-table-card">
                         <div class="platform-table-scroll">
                             <table class="platform-table" style="min-width:1100px;">
@@ -1066,6 +1172,7 @@
                                     <th>Source</th>
                                     <th>Ends</th>
                                     <th>Access</th>
+                                    <th>Actions</th>
                                 </tr>
                                 </thead>
                                 <tbody id="platform-subs-body"></tbody>
@@ -1189,6 +1296,10 @@
         <h2 id="grant-sub-modal-title">Grant subscription</h2>
         <p class="ctx">Business: <strong id="grant-sub-modal-business"></strong></p>
 
+        <div id="grant-sub-entitlement" class="grant-entitlement-panel" role="status" aria-live="polite">
+            Loading current entitlement…
+        </div>
+
         <label for="grant-sub-mode">Access type</label>
         <select id="grant-sub-mode">
             <option value="active">Active subscription (manual, no payment row)</option>
@@ -1279,7 +1390,142 @@
     </div>
 </div>
 
-<script src="/static/js/platform-tenants.js?v=6"></script>
+<div id="edit-tenant-profile-backdrop" class="reset-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit-tenant-profile-title">
+    <div class="reset-modal">
+        <h2 id="edit-tenant-profile-title">Edit business profile</h2>
+        <p class="ctx">Business: <strong id="edit-tenant-profile-business"></strong></p>
+        <p class="hint" style="margin-top:0;">Contact and display information only. Administrator login emails and subscriptions are not changed here.</p>
+
+        <label for="edit-tenant-name">Business name <span aria-hidden="true">*</span></label>
+        <input type="text" id="edit-tenant-name" maxlength="120" required autocomplete="organization">
+
+        <label for="edit-tenant-owner-name">Owner / contact name</label>
+        <input type="text" id="edit-tenant-owner-name" maxlength="120" autocomplete="name" placeholder="Optional">
+
+        <label for="edit-tenant-phone">Business phone</label>
+        <input type="tel" id="edit-tenant-phone" maxlength="32" autocomplete="tel" placeholder="Optional (min. 6 characters if set)">
+
+        <label for="edit-tenant-email">Business contact email</label>
+        <input type="email" id="edit-tenant-email" maxlength="120" autocomplete="email" placeholder="Optional">
+
+        <div class="modal-msg" id="edit-tenant-profile-msg" role="status" aria-live="polite"></div>
+
+        <div class="actions">
+            <button type="button" class="cancel" id="edit-tenant-profile-cancel">Cancel</button>
+            <button type="button" class="confirm" id="edit-tenant-profile-save" style="background:#1a1a2e;">Save changes</button>
+        </div>
+    </div>
+</div>
+
+<div id="onboard-wizard-backdrop" class="reset-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="onboard-wizard-title">
+    <div class="reset-modal onboard-wizard-modal" autocomplete="off">
+        <h2 id="onboard-wizard-title">Register new business</h2>
+        <p class="ctx" style="margin-bottom:12px;">Create a new tenant, first administrator, and initial access in one secure step.</p>
+
+        <ol class="onboard-steps" id="onboard-wizard-steps" aria-label="Wizard progress">
+            <li data-step-label="1" class="is-active">Business</li>
+            <li data-step-label="2">Administrator</li>
+            <li data-step-label="3">Access</li>
+            <li data-step-label="4">Review</li>
+        </ol>
+
+        <div id="onboard-step-1" class="onboard-step-panel is-visible" data-step="1">
+            <label for="ob-business-name">Business name <span aria-hidden="true">*</span></label>
+            <input type="text" id="ob-business-name" maxlength="120" required autocomplete="organization" placeholder="e.g. Acme Traders">
+            <p class="hint">2–120 characters.</p>
+
+            <label for="ob-business-email">Business contact email</label>
+            <input type="email" id="ob-business-email" maxlength="320" autocomplete="email" placeholder="Optional — defaults to admin email">
+            <p class="hint">Used for business contact; leave blank to use the administrator email.</p>
+
+            <label for="ob-business-phone">Business phone <span aria-hidden="true">*</span></label>
+            <input type="tel" id="ob-business-phone" maxlength="32" required autocomplete="tel" placeholder="e.g. +263771234567">
+            <p class="hint">At least 6 characters.</p>
+        </div>
+
+        <div id="onboard-step-2" class="onboard-step-panel" data-step="2">
+            <label for="ob-owner-name">Administrator full name <span aria-hidden="true">*</span></label>
+            <input type="text" id="ob-owner-name" maxlength="120" required autocomplete="name" placeholder="Full name of the first admin">
+            <p class="hint">Also recorded as the business owner name (2–120 characters).</p>
+
+            <label for="ob-admin-email">Administrator email <span aria-hidden="true">*</span></label>
+            <input type="email" id="ob-admin-email" maxlength="320" required autocomplete="email" placeholder="Sign-in email for the business admin">
+            <p class="hint">Must be unique across the platform.</p>
+
+            <label for="ob-admin-password">Initial password <span aria-hidden="true">*</span></label>
+            <input type="password" id="ob-admin-password" class="pw-no-toggle" maxlength="128" required autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Min. 8 characters, letters and numbers">
+            <p class="hint">Share securely with the administrator. They will use this email and password to sign in. Not stored in the browser after you close this wizard.</p>
+        </div>
+
+        <div id="onboard-step-3" class="onboard-step-panel" data-step="3">
+            <label for="ob-initial-access">Initial access <span aria-hidden="true">*</span></label>
+            <select id="ob-initial-access" required>
+                <option value="trial" selected>Trial access</option>
+                <option value="complimentary">Complimentary access</option>
+            </select>
+
+            <div id="ob-trial-panel" class="onboard-access-panel">
+                <label for="ob-trial-days">Trial duration (days)</label>
+                <input type="number" id="ob-trial-days" min="1" max="365" value="14" placeholder="Default 14">
+                <p class="hint">1–365 days. Leave blank for server default (14 days).</p>
+            </div>
+
+            <div id="ob-comp-panel" class="onboard-access-panel" hidden>
+                <label for="ob-plan">Plan</label>
+                <select id="ob-plan">
+                    <option value="starter">Starter</option>
+                    <option value="business">Business</option>
+                    <option value="pro" selected>Pro</option>
+                </select>
+
+                <label for="ob-comp-reason">Complimentary reason <span aria-hidden="true">*</span></label>
+                <select id="ob-comp-reason">
+                    <option value="promotional">Promotional access</option>
+                    <option value="demo">Product demonstration</option>
+                    <option value="testing">Testing</option>
+                    <option value="partnership">Partnership</option>
+                    <option value="special">Special approval</option>
+                    <option value="support" selected>Customer support</option>
+                </select>
+
+                <label for="ob-comp-note">Administrative note</label>
+                <input type="text" id="ob-comp-note" maxlength="1000" placeholder="Optional — stored in audit / grant record">
+
+                <label for="ob-comp-duration-mode">Access duration</label>
+                <select id="ob-comp-duration-mode">
+                    <option value="days">Fixed duration (days)</option>
+                    <option value="permanent">Permanent (until revoked)</option>
+                </select>
+
+                <label for="ob-comp-duration-days" id="ob-comp-duration-days-label">Duration (days)</label>
+                <input type="number" id="ob-comp-duration-days" min="1" max="3650" value="90">
+                <p class="hint">1–3650 days when not permanent.</p>
+            </div>
+        </div>
+
+        <div id="onboard-step-4" class="onboard-step-panel" data-step="4">
+            <p class="hint" style="margin-top:0;">Confirm the details below. The administrator password is not shown.</p>
+            <div class="onboard-review" id="ob-review-summary" aria-live="polite"></div>
+            <div class="onboard-check-row">
+                <input type="checkbox" id="ob-confirm-check">
+                <label for="ob-confirm-check">I confirm this business should be provisioned with the settings above.</label>
+            </div>
+        </div>
+
+        <div id="onboard-step-5" class="onboard-step-panel" data-step="5">
+            <div id="ob-result-card" class="onboard-result-card" aria-live="polite"></div>
+        </div>
+
+        <div class="modal-msg" id="onboard-wizard-msg" role="status" aria-live="polite"></div>
+
+        <div class="actions onboard-wizard-nav" id="onboard-wizard-actions">
+            <button type="button" class="cancel" id="onboard-wizard-back">Cancel</button>
+            <button type="button" class="confirm confirm-primary" id="onboard-wizard-next">Continue</button>
+        </div>
+    </div>
+</div>
+
+<script src="/static/js/platform-tenants.js?v=12"></script>
 <script src="/static/js/password-toggle.js?v=1"></script>
 <script src="/static/js/store-branding.js?v=3"></script>
 </body>

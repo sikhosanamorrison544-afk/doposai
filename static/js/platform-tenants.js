@@ -120,6 +120,8 @@
             '<div class="pt-actions-panel">' +
             '<button type="button" class="pt-actions-item js-view-tenant" data-tenant-id="' +
             tid + '">Open details</button>' +
+            '<button type="button" class="pt-actions-item js-edit-profile" data-tenant-id="' +
+            tid + '">Edit profile</button>' +
             '<button type="button" class="pt-actions-item js-grant-sub" data-tenant-id="' +
             tid + '">Grant / free access</button>' +
             '<button type="button" class="pt-actions-item pt-actions-item--danger js-revoke-sub" data-tenant-id="' +
@@ -150,7 +152,149 @@
             msg: document.getElementById('grant-sub-modal-msg'),
             confirmBtn: document.getElementById('grant-sub-modal-confirm'),
             cancelBtn: document.getElementById('grant-sub-modal-cancel'),
+            entitlement: document.getElementById('grant-sub-entitlement'),
         };
+    }
+
+    let _lastDetailTenantId = null;
+
+    function activeComplimentaryGrant(sub) {
+        const g = sub && sub.complimentary_grant;
+        return g && g.active ? g : null;
+    }
+
+    function entitlementSummaryLines(sub) {
+        if (!sub) return ['No entitlement data loaded.'];
+        const lines = [
+            'effective_status: ' + (sub.effective_status || '—'),
+            'effective_plan: ' + (sub.effective_plan || sub.plan || '—'),
+            'entitlement_source: ' + (sub.entitlement_source || '—'),
+            'access_allowed: ' + (sub.access_allowed ? 'true' : 'false'),
+        ];
+        const cg = activeComplimentaryGrant(sub);
+        if (cg) {
+            lines.push(
+                'complimentary_grant: #' +
+                    cg.id +
+                    ' · plan ' +
+                    (cg.plan || '—') +
+                    ' · ' +
+                    (cg.reason || '—') +
+                    (cg.permanent ? ' · permanent' : ''),
+            );
+        }
+        return lines;
+    }
+
+    function renderGrantEntitlementPanel(sub, loading) {
+        const el = document.getElementById('grant-sub-entitlement');
+        if (!el) return;
+        if (loading) {
+            el.textContent = 'Loading current entitlement…';
+            return;
+        }
+        const lines = entitlementSummaryLines(sub);
+        el.innerHTML =
+            '<strong>Current entitlement (authoritative)</strong><ul>' +
+            lines.map((l) => '<li>' + escapeHtml(l) + '</li>').join('') +
+            '</ul>';
+    }
+
+    async function fetchTenantSubscription(tenantId) {
+        const d = await platformFetchJson('/api/platform/tenants/' + tenantId);
+        return d.subscription || {};
+    }
+
+    async function refreshGrantModalEntitlement(tenantId) {
+        renderGrantEntitlementPanel(null, true);
+        try {
+            const sub = await fetchTenantSubscription(tenantId);
+            const m = getGrantModal();
+            if (m.backdrop && m.backdrop.dataset.tenantId === String(tenantId)) {
+                renderGrantEntitlementPanel(sub, false);
+            }
+            return sub;
+        } catch (e) {
+            const el = document.getElementById('grant-sub-entitlement');
+            if (el) {
+                el.textContent = 'Could not load entitlement: ' + (e.message || 'error');
+            }
+            return null;
+        }
+    }
+
+    function buildGrantConfirmMessage(sub, mode, plan, cycle, days) {
+        const lines = [
+            'Confirm manual subscription grant (no payment record).',
+            '',
+            'Current entitlement:',
+            ...entitlementSummaryLines(sub || {}),
+            '',
+            'You are granting:',
+            '  grant_mode: ' + mode,
+            '  plan: ' + plan,
+        ];
+        if (mode === 'trial') {
+            lines.push('  trial_days: ' + days);
+        } else if (mode === 'active') {
+            lines.push('  billing_cycle: ' + cycle);
+            lines.push('  duration_days: ' + days);
+        }
+        const cg = activeComplimentaryGrant(sub);
+        if (cg) {
+            lines.push('');
+            lines.push(
+                'An active complimentary grant currently takes precedence for effective business access.',
+            );
+        }
+        if (mode === 'active' || mode === 'trial') {
+            lines.push('');
+            lines.push(
+                'This grant replaces the subscription period from now — it does not extend any remaining period.',
+            );
+            lines.push('Complimentary grants are not modified by this operation.');
+        }
+        return lines.join('\n');
+    }
+
+    function buildRevokeConfirmMessage(sub, businessName) {
+        const cg = activeComplimentaryGrant(sub);
+        const lines = [
+            'Revoke subscription for “' + businessName + '”?',
+            '',
+            'Subscription record suspension (not the same as effective business access):',
+            '',
+            'Current entitlement:',
+            ...entitlementSummaryLines(sub || {}),
+            '',
+        ];
+        if (cg) {
+            lines.push('What will happen:');
+            lines.push('• The subscription record will be suspended.');
+            lines.push('• The complimentary grant will remain unchanged.');
+            lines.push('• Business access may remain enabled through complimentary access.');
+            lines.push('• This operation will not revoke the complimentary grant.');
+        } else {
+            lines.push('What will happen:');
+            lines.push('• The subscription record will be suspended.');
+            if (sub && sub.access_allowed === true) {
+                lines.push(
+                    '• With access_allowed=true and no active complimentary grant, business access is expected to be blocked after suspension.',
+                );
+            } else if (sub && sub.access_allowed === false) {
+                lines.push('• Business access is already blocked (access_allowed=false).');
+            } else {
+                lines.push('• See entitlement_source and access_allowed above for expected access.');
+            }
+            lines.push('• Complimentary grants are not modified by this action.');
+        }
+        return lines.join('\n');
+    }
+
+    async function refreshTenantDetailIfOpen(tenantId) {
+        if (_lastDetailTenantId && String(_lastDetailTenantId) === String(tenantId)) {
+            await openTenantDetail(tenantId);
+        }
     }
 
     function setGrantModalMessage(text, kind) {
@@ -190,7 +334,7 @@
         setGrantModalMessage('');
     }
 
-    function openGrantModal(row) {
+    async function openGrantModal(row) {
         const m = getGrantModal();
         if (!m.backdrop) return;
         if (m.business) m.business.textContent = row.business_name || '—';
@@ -200,6 +344,10 @@
         if (m.note) m.note.value = '';
         setGrantModalMessage('');
         m.backdrop.classList.add('visible');
+        const tenantId = m.backdrop.dataset.tenantId || row.id;
+        if (tenantId) {
+            await refreshGrantModalEntitlement(tenantId);
+        }
         if (m.plan) m.plan.focus();
     }
 
@@ -211,13 +359,14 @@
         const days = m.days ? parseInt(m.days.value, 10) : 30;
         const note = m.note && m.note.value.trim() ? m.note.value.trim() : null;
         const plan = m.plan ? m.plan.value : 'pro';
+        const cycle = m.cycle ? m.cycle.value : 'monthly';
         if (m.confirmBtn) m.confirmBtn.disabled = true;
         setGrantModalMessage('Saving…', '');
         try {
             if (mode === 'complimentary') {
                 const reasonEl = document.getElementById('grant-sub-reason');
                 const permanent = !days || days <= 0;
-                await platformFetchJson('/api/platform/complimentary-grants', {
+                const compRes = await platformFetchJson('/api/platform/complimentary-grants', {
                     method: 'POST',
                     body: {
                         tenant_id: parseInt(tenantId, 10),
@@ -228,24 +377,50 @@
                         duration_days: permanent ? null : days,
                     },
                 });
-                setGrantModalMessage('Complimentary access granted.', 'success');
+                const cs = (compRes.subscription || {});
+                setGrantModalMessage(
+                    'Complimentary access granted. effective_status=' +
+                        (cs.effective_status || '—') +
+                        ', access_allowed=' +
+                        (cs.access_allowed ? 'true' : 'false'),
+                    'success',
+                );
             } else {
-                await platformFetchJson('/api/platform/tenants/' + tenantId + '/subscription/grant', {
-                    method: 'POST',
-                    body: {
-                        plan: plan,
-                        billing_cycle: m.cycle ? m.cycle.value : 'monthly',
-                        grant_mode: mode,
-                        trial_days: days || 14,
-                        duration_days: days || 30,
-                        note: note,
+                const sub = await refreshGrantModalEntitlement(tenantId);
+                const confirmMsg = buildGrantConfirmMessage(sub, mode, plan, cycle, days);
+                if (!window.confirm(confirmMsg)) {
+                    setGrantModalMessage('');
+                    return;
+                }
+                const grantRes = await platformFetchJson(
+                    '/api/platform/tenants/' + tenantId + '/subscription/grant',
+                    {
+                        method: 'POST',
+                        body: {
+                            plan: plan,
+                            billing_cycle: cycle,
+                            grant_mode: mode,
+                            trial_days: days || 14,
+                            duration_days: days || 30,
+                            note: note,
+                        },
                     },
-                });
-                setGrantModalMessage('Subscription updated.', 'success');
+                );
+                const gs = grantRes.subscription || {};
+                setGrantModalMessage(
+                    'Subscription granted. effective_status=' +
+                        (gs.effective_status || '—') +
+                        ', entitlement_source=' +
+                        (gs.entitlement_source || '—') +
+                        ', access_allowed=' +
+                        (gs.access_allowed ? 'true' : 'false'),
+                    'success',
+                );
             }
-            closeGrantModal();
             await loadTenants();
             if (typeof loadGrants === 'function') await loadGrants();
+            await refreshTenantDetailIfOpen(tenantId);
+            closeGrantModal();
         } catch (e) {
             setGrantModalMessage(e.message || 'Grant failed', 'error');
         } finally {
@@ -255,21 +430,36 @@
 
     async function revokeSubscription(row) {
         const name = row.business_name || 'this business';
-        if (
-            !confirm(
-                'Revoke subscription for “' +
-                    name +
-                    '”? They will lose access until you grant again.',
-            )
-        ) {
+        let sub = {};
+        try {
+            sub = await fetchTenantSubscription(row.id);
+        } catch (e) {
+            alert(e.message || 'Could not load entitlement before revoke');
+            return;
+        }
+        if (!window.confirm(buildRevokeConfirmMessage(sub, name))) {
             return;
         }
         try {
-            await platformFetchJson('/api/platform/tenants/' + row.id + '/subscription/revoke', {
-                method: 'POST',
-                body: { reason: 'Revoked from platform tenants page' },
-            });
+            const res = await platformFetchJson(
+                '/api/platform/tenants/' + row.id + '/subscription/revoke',
+                {
+                    method: 'POST',
+                    body: { reason: 'Revoked from platform tenants page' },
+                },
+            );
             await loadTenants();
+            await refreshTenantDetailIfOpen(row.id);
+            const rs = res.subscription || {};
+            alert(
+                'Subscription record suspended.\n' +
+                    'effective_status=' +
+                    (rs.effective_status || '—') +
+                    '\nentitlement_source=' +
+                    (rs.entitlement_source || '—') +
+                    '\naccess_allowed=' +
+                    (rs.access_allowed ? 'true' : 'false'),
+            );
         } catch (e) {
             alert(e.message || 'Revoke failed');
         }
@@ -298,6 +488,37 @@
         body.querySelectorAll('.pt-actions-menu[open]').forEach((menu) => menu.removeAttribute('open'));
     }
 
+    function bindGrantRevokeButtons(root) {
+        if (!root) return;
+        root.querySelectorAll('button.js-grant-sub').forEach((btn) => {
+            if (btn.dataset.wiredGrant === '1') return;
+            btn.dataset.wiredGrant = '1';
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const bizBody = document.getElementById('platform-tenants-body');
+                if (bizBody) closeAllActionsMenus(bizBody);
+                const id = btn.getAttribute('data-tenant-id');
+                const row = _tenantsById.get(id);
+                if (!row) return;
+                const m = getGrantModal();
+                if (m.backdrop) m.backdrop.dataset.tenantId = id;
+                openGrantModal(row);
+            });
+        });
+        root.querySelectorAll('button.js-revoke-sub').forEach((btn) => {
+            if (btn.dataset.wiredRevoke === '1') return;
+            btn.dataset.wiredRevoke = '1';
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const bizBody = document.getElementById('platform-tenants-body');
+                if (bizBody) closeAllActionsMenus(bizBody);
+                const id = btn.getAttribute('data-tenant-id');
+                const row = _tenantsById.get(id);
+                if (row) revokeSubscription(row);
+            });
+        });
+    }
+
     function wireTenantActionButtons(body) {
         if (!_actionsMenuOutsideListener) {
             _actionsMenuOutsideListener = true;
@@ -321,27 +542,7 @@
             });
         });
 
-        body.querySelectorAll('button.js-grant-sub').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                closeAllActionsMenus(body);
-                const id = btn.getAttribute('data-tenant-id');
-                const row = _tenantsById.get(id);
-                if (!row) return;
-                const m = getGrantModal();
-                if (m.backdrop) m.backdrop.dataset.tenantId = id;
-                openGrantModal(row);
-            });
-        });
-        body.querySelectorAll('button.js-revoke-sub').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                closeAllActionsMenus(body);
-                const id = btn.getAttribute('data-tenant-id');
-                const row = _tenantsById.get(id);
-                if (row) revokeSubscription(row);
-            });
-        });
+        bindGrantRevokeButtons(body);
         body.querySelectorAll('button.js-reset-pw').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -357,6 +558,15 @@
                 closeAllActionsMenus(body);
                 const id = btn.getAttribute('data-tenant-id');
                 if (id) openTenantDetail(id);
+            });
+        });
+        body.querySelectorAll('button.js-edit-profile').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                closeAllActionsMenus(body);
+                const id = btn.getAttribute('data-tenant-id');
+                const row = _tenantsById.get(id);
+                if (row) openEditTenantProfile(row);
             });
         });
         body.querySelectorAll('button.js-toggle-tenant').forEach((btn) => {
@@ -511,6 +721,132 @@
         }
     }
 
+    function getEditProfileModal() {
+        return {
+            backdrop: document.getElementById('edit-tenant-profile-backdrop'),
+            business: document.getElementById('edit-tenant-profile-business'),
+            name: document.getElementById('edit-tenant-name'),
+            ownerName: document.getElementById('edit-tenant-owner-name'),
+            phone: document.getElementById('edit-tenant-phone'),
+            email: document.getElementById('edit-tenant-email'),
+            msg: document.getElementById('edit-tenant-profile-msg'),
+            cancelBtn: document.getElementById('edit-tenant-profile-cancel'),
+            saveBtn: document.getElementById('edit-tenant-profile-save'),
+        };
+    }
+
+    function setEditProfileMessage(text, kind) {
+        const m = getEditProfileModal();
+        if (!m.msg) return;
+        m.msg.textContent = text || '';
+        m.msg.classList.remove('error', 'success');
+        if (kind) m.msg.classList.add(kind);
+    }
+
+    function closeEditTenantProfileModal() {
+        const m = getEditProfileModal();
+        if (m.backdrop) m.backdrop.classList.remove('visible');
+        setEditProfileMessage('');
+        if (m.saveBtn) {
+            m.saveBtn.disabled = false;
+            m.saveBtn.textContent = 'Save changes';
+        }
+    }
+
+    function openEditTenantProfile(row) {
+        const m = getEditProfileModal();
+        if (!m.backdrop || !row) return;
+        if (m.backdrop) m.backdrop.dataset.tenantId = String(row.id);
+        if (m.business) m.business.textContent = row.business_name || '—';
+        if (m.name) m.name.value = row.business_name || '';
+        if (m.ownerName) m.ownerName.value = row.owner_name || '';
+        if (m.phone) m.phone.value = row.phone || '';
+        if (m.email) m.email.value = row.email || '';
+        setEditProfileMessage('');
+        m.backdrop.classList.add('visible');
+        if (m.name) m.name.focus();
+    }
+
+    function validateEditProfileFields() {
+        const m = getEditProfileModal();
+        const name = ((m.name && m.name.value) || '').trim();
+        if (name.length < 2) return 'Business name must be at least 2 characters.';
+        if (name.length > 120) return 'Business name is too long.';
+        const owner = ((m.ownerName && m.ownerName.value) || '').trim();
+        if (owner && owner.length < 2) return 'Owner name must be at least 2 characters when provided.';
+        const phone = ((m.phone && m.phone.value) || '').trim();
+        if (phone && phone.length < 6) return 'Business phone must be at least 6 characters when provided.';
+        if (phone && phone.length > 32) return 'Business phone is too long.';
+        const email = ((m.email && m.email.value) || '').trim();
+        if (email) {
+            const emailErr = validateClientEmail(email, false);
+            if (emailErr) return emailErr;
+        }
+        return '';
+    }
+
+    async function submitEditTenantProfile() {
+        const m = getEditProfileModal();
+        const err = validateEditProfileFields();
+        if (err) {
+            setEditProfileMessage(err, 'error');
+            return;
+        }
+        const tenantId = m.backdrop && m.backdrop.dataset.tenantId;
+        if (!tenantId) {
+            setEditProfileMessage('Business not selected.', 'error');
+            return;
+        }
+        const body = {
+            name: ((m.name && m.name.value) || '').trim(),
+        };
+        const owner = ((m.ownerName && m.ownerName.value) || '').trim();
+        const phone = ((m.phone && m.phone.value) || '').trim();
+        const email = ((m.email && m.email.value) || '').trim();
+        body.owner_name = owner || null;
+        body.phone = phone || null;
+        body.email = email || null;
+        if (m.saveBtn) {
+            m.saveBtn.disabled = true;
+            m.saveBtn.textContent = 'Saving…';
+        }
+        setEditProfileMessage('Saving…');
+        try {
+            await platformFetchJson('/api/platform/tenants/' + tenantId, {
+                method: 'PATCH',
+                body,
+            });
+            setEditProfileMessage('Business profile updated.', 'success');
+            await loadTenants();
+            showSection('businesses');
+            openTenantDetail(tenantId);
+            if (m.saveBtn) m.saveBtn.textContent = 'Saved';
+            setTimeout(closeEditTenantProfileModal, 1200);
+        } catch (e) {
+            if (e && e.message === 'Unauthorized') return;
+            setEditProfileMessage(e.message || 'Update failed.', 'error');
+            if (m.saveBtn) {
+                m.saveBtn.disabled = false;
+                m.saveBtn.textContent = 'Save changes';
+            }
+        }
+    }
+
+    function wireEditProfileModal() {
+        const m = getEditProfileModal();
+        if (!m.backdrop) return;
+        if (m.cancelBtn) m.cancelBtn.addEventListener('click', closeEditTenantProfileModal);
+        if (m.saveBtn) m.saveBtn.addEventListener('click', submitEditTenantProfile);
+        m.backdrop.addEventListener('click', (e) => {
+            if (e.target === m.backdrop) closeEditTenantProfileModal();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && m.backdrop.classList.contains('visible')) {
+                closeEditTenantProfileModal();
+            }
+        });
+    }
+
     function wireResetModal() {
         const m = getResetModal();
         if (!m.backdrop) return;
@@ -653,8 +989,9 @@
         try {
             const rows = await platformFetchJson('/api/platform/tenants');
             if (loadingEl) loadingEl.style.display = 'none';
-            _tenantsById.clear();
             _allTenants = Array.isArray(rows) ? rows : [];
+            _tenantsById.clear();
+            _allTenants.forEach((r) => _tenantsById.set(String(r.id), r));
             renderTenantRows(_allTenants);
             renderSubscriptionsTable(_allTenants);
             if (tableWrap) tableWrap.style.display = 'block';
@@ -695,8 +1032,6 @@
                 return hay.includes(q);
             });
         }
-        _tenantsById.clear();
-        filtered.forEach((r) => _tenantsById.set(String(r.id), r));
         if (!filtered.length) {
             body.innerHTML =
                 '<tr><td colspan="10"><div class="platform-empty"><strong>No matching businesses</strong></div></td></tr>';
@@ -748,11 +1083,23 @@
         wireTenantActionButtons(body);
     }
 
+    function renderSubscriptionActionsCell(r) {
+        const tid = escapeHtml(String(r.id));
+        return (
+            '<button type="button" class="platform-btn platform-btn--secondary js-grant-sub" data-tenant-id="' +
+            tid +
+            '" style="min-height:32px;padding:0 10px;margin:0 6px 4px 0;">Grant subscription</button>' +
+            '<button type="button" class="platform-btn platform-btn--secondary js-revoke-sub" data-tenant-id="' +
+            tid +
+            '" style="min-height:32px;padding:0 10px;color:#b91c1c;">Revoke subscription</button>'
+        );
+    }
+
     function renderSubscriptionsTable(rows) {
         const body = document.getElementById('platform-subs-body');
         if (!body) return;
         if (!rows.length) {
-            body.innerHTML = '<tr><td colspan="7"><div class="platform-empty">No subscriptions</div></td></tr>';
+            body.innerHTML = '<tr><td colspan="8"><div class="platform-empty">No subscriptions</div></td></tr>';
             return;
         }
         body.innerHTML = rows
@@ -782,15 +1129,20 @@
                     '<td>' +
                     (r.access_allowed === false ? 'Blocked' : 'Allowed') +
                     '</td>' +
+                    '<td class="col-actions">' +
+                    renderSubscriptionActionsCell(r) +
+                    '</td>' +
                     '</tr>'
                 );
             })
             .join('');
+        bindGrantRevokeButtons(body);
     }
 
     async function openTenantDetail(tenantId) {
         const panel = document.getElementById('tenant-detail');
         if (!panel) return;
+        _lastDetailTenantId = tenantId;
         panel.style.display = 'block';
         panel.innerHTML = '<p class="platform-kv">Loading account details…</p>';
         try {
@@ -886,7 +1238,25 @@
                           )
                           .join('<br>')
                     : 'No events') +
-                '</div></div>';
+                '</div>' +
+                '<p style="margin-top:14px;">' +
+                '<button type="button" class="platform-btn platform-btn--secondary js-edit-profile-detail" data-tenant-id="' +
+                escapeHtml(String(t.id)) +
+                '">Edit business profile</button>' +
+                '</p></div>';
+            const editBtn = panel.querySelector('.js-edit-profile-detail');
+            if (editBtn) {
+                editBtn.addEventListener('click', () => {
+                    const row = _tenantsById.get(String(t.id)) || {
+                        id: t.id,
+                        business_name: t.business_name,
+                        owner_name: t.owner_name,
+                        phone: t.phone,
+                        email: t.email,
+                    };
+                    openEditTenantProfile(row);
+                });
+            }
         } catch (e) {
             panel.innerHTML = '<p class="platform-kv" style="color:#b91c1c;">' + escapeHtml(e.message) + '</p>';
         }
@@ -1231,6 +1601,543 @@
         }
     }
 
+    const DEFAULT_TRIAL_DAYS = 14;
+
+    function setOnboardWizardMessage(text, kind) {
+        const msg = document.getElementById('onboard-wizard-msg');
+        if (!msg) return;
+        msg.textContent = text || '';
+        msg.classList.remove('error', 'success');
+        if (kind) msg.classList.add(kind);
+    }
+
+    function validateClientEmail(value, required) {
+        const v = (value || '').trim();
+        if (!v) return required ? 'Email is required.' : '';
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'Enter a valid email address.';
+        if (v.length > 320) return 'Email is too long.';
+        return '';
+    }
+
+    function validateAdminPassword(pw) {
+        const v = (pw || '').trim();
+        if (v.length < 8) return 'Password must be at least 8 characters.';
+        if (v.length > 128) return 'Password must be at most 128 characters.';
+        if (!/[A-Za-z]/.test(v) || !/\d/.test(v)) {
+            return 'Password must contain both letters and numbers.';
+        }
+        return '';
+    }
+
+    function provisionErrorMessage(status, detail) {
+        const d = (detail || '').trim() || 'Request failed.';
+        if (status === 400) return d;
+        if (status === 401) return 'Session expired. Sign in again.';
+        if (status === 403) return 'Platform owner access is required to register businesses.';
+        if (status === 429) return 'Too many registration attempts. Wait a few minutes and try again.';
+        if (status >= 500) return 'Server error while provisioning. Check the Businesses list before retrying.';
+        return d;
+    }
+
+    async function postProvisionTenant(body) {
+        const token = localStorage.getItem('pos_token');
+        let res;
+        try {
+            res = await fetch('/api/platform/tenants', {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    Authorization: token ? 'Bearer ' + token : '',
+                },
+                body: JSON.stringify(body),
+            });
+        } catch (networkErr) {
+            const err = new Error(
+                'Network error — the request may or may not have completed. Refresh the Businesses list before trying again.',
+            );
+            err.isNetwork = true;
+            throw err;
+        }
+        const text = await res.text();
+        let detail = text;
+        try {
+            const j = JSON.parse(text);
+            if (typeof j.detail === 'string') detail = j.detail;
+            else if (Array.isArray(j.detail)) detail = j.detail.map((x) => x.msg || x).join('; ');
+        } catch (_) {}
+        if (res.status === 401) {
+            localStorage.removeItem('pos_token');
+            localStorage.removeItem('pos_user');
+            window.location.href = loginWithNext();
+            throw new Error('Unauthorized');
+        }
+        if (!res.ok) {
+            const err = new Error(provisionErrorMessage(res.status, detail));
+            err.httpStatus = res.status;
+            throw err;
+        }
+        return text ? JSON.parse(text) : null;
+    }
+
+    function wireOnboardWizard() {
+        const backdrop = document.getElementById('onboard-wizard-backdrop');
+        const openBtn = document.getElementById('open-onboard-wizard-btn');
+        const backBtn = document.getElementById('onboard-wizard-back');
+        const nextBtn = document.getElementById('onboard-wizard-next');
+        const accessMode = document.getElementById('ob-initial-access');
+        const trialPanel = document.getElementById('ob-trial-panel');
+        const compPanel = document.getElementById('ob-comp-panel');
+        const compDurationMode = document.getElementById('ob-comp-duration-mode');
+        const compDaysInput = document.getElementById('ob-comp-duration-days');
+        const compDaysLabel = document.getElementById('ob-comp-duration-days-label');
+        const confirmCheck = document.getElementById('ob-confirm-check');
+        const reviewEl = document.getElementById('ob-review-summary');
+        const resultEl = document.getElementById('ob-result-card');
+
+        let currentStep = 1;
+        let provisionInFlight = false;
+        let lastProvisionTenantId = null;
+
+        function getAdminPasswordInput() {
+            return document.getElementById('ob-admin-password');
+        }
+
+        function isWizardOpen() {
+            return !!(backdrop && backdrop.classList.contains('visible'));
+        }
+
+        function clearPasswordFields() {
+            const root = document.getElementById('onboard-wizard-backdrop');
+            const seen = new Set();
+            const candidates = [];
+            const primary = getAdminPasswordInput();
+            if (primary) candidates.push(primary);
+            if (root) {
+                root.querySelectorAll('input[type="password"]').forEach((el) => candidates.push(el));
+            }
+            candidates.forEach((el) => {
+                if (!el || seen.has(el)) return;
+                seen.add(el);
+                el.value = '';
+                el.defaultValue = '';
+                try {
+                    el.setAttribute('value', '');
+                } catch (_) {}
+            });
+        }
+
+        function purgeWizardSecrets() {
+            clearWizardFieldValues();
+            clearPasswordFields();
+        }
+
+        function clearWizardFieldValues() {
+            const root = document.getElementById('onboard-wizard-backdrop');
+            if (!root) return;
+            root.querySelectorAll('input:not([type="checkbox"])').forEach((el) => {
+                if (el.type === 'number') {
+                    if (el.id === 'ob-trial-days') el.value = String(DEFAULT_TRIAL_DAYS);
+                    else if (el.id === 'ob-comp-duration-days') el.value = '90';
+                    else el.value = '';
+                } else {
+                    el.value = '';
+                }
+            });
+            root.querySelectorAll('select').forEach((el) => {
+                if (el.id === 'ob-initial-access') el.value = 'trial';
+                else if (el.id === 'ob-plan') el.value = 'pro';
+                else if (el.id === 'ob-comp-reason') el.value = 'support';
+                else if (el.id === 'ob-comp-duration-mode') el.value = 'days';
+            });
+        }
+
+        function visibleWizardStep() {
+            const root = document.getElementById('onboard-wizard-backdrop');
+            if (!root) return currentStep;
+            const panel = root.querySelector('.onboard-step-panel.is-visible');
+            return panel ? parseInt(panel.getAttribute('data-step') || '1', 10) : currentStep;
+        }
+
+        function isCancelBackAction() {
+            const visibleStep = visibleWizardStep();
+            const backLabel = (backBtn && backBtn.textContent) || '';
+            return (
+                visibleStep === 1 ||
+                currentStep === 1 ||
+                currentStep === 5 ||
+                backLabel === 'Cancel' ||
+                backLabel === 'Close'
+            );
+        }
+
+        function resetWizardForm() {
+            currentStep = 1;
+            provisionInFlight = false;
+            lastProvisionTenantId = null;
+            purgeWizardSecrets();
+            if (confirmCheck) confirmCheck.checked = false;
+            setOnboardWizardMessage('');
+            document.querySelectorAll('.onboard-step-panel').forEach((p) => {
+                p.classList.remove('is-visible');
+            });
+            const step1 = document.getElementById('onboard-step-1');
+            if (step1) step1.classList.add('is-visible');
+            document.querySelectorAll('#onboard-wizard-steps li').forEach((li, idx) => {
+                li.classList.toggle('is-active', idx === 0);
+                li.classList.remove('is-done');
+            });
+            if (nextBtn) {
+                nextBtn.disabled = false;
+                nextBtn.textContent = 'Continue';
+                nextBtn.style.display = '';
+            }
+            if (backBtn) backBtn.textContent = 'Cancel';
+            if (accessMode) {
+                accessMode.value = 'trial';
+                syncAccessPanels();
+            }
+            const trialDays = document.getElementById('ob-trial-days');
+            if (trialDays) trialDays.value = String(DEFAULT_TRIAL_DAYS);
+            if (resultEl) resultEl.innerHTML = '';
+            showStep(1);
+            syncAccessPanels();
+            syncCompDurationFields();
+        }
+
+        function syncAccessPanels() {
+            const trial = !accessMode || accessMode.value === 'trial';
+            if (trialPanel) trialPanel.hidden = !trial;
+            if (compPanel) compPanel.hidden = trial;
+        }
+
+        function syncCompDurationFields() {
+            const permanent = compDurationMode && compDurationMode.value === 'permanent';
+            if (compDaysInput) compDaysInput.disabled = permanent;
+            if (compDaysLabel) compDaysLabel.style.opacity = permanent ? '0.5' : '1';
+        }
+
+        function showStep(step) {
+            currentStep = step;
+            document.querySelectorAll('.onboard-step-panel').forEach((p) => {
+                const n = parseInt(p.getAttribute('data-step'), 10);
+                p.classList.toggle('is-visible', n === step);
+            });
+            document.querySelectorAll('#onboard-wizard-steps li').forEach((li) => {
+                const n = parseInt(li.getAttribute('data-step-label'), 10);
+                li.classList.toggle('is-active', n === step && step <= 4);
+                li.classList.toggle('is-done', n < step && step <= 4);
+            });
+            if (step === 4) renderReview();
+            if (step === 5) {
+                if (backBtn) backBtn.textContent = 'Close';
+                if (nextBtn) nextBtn.style.display = 'none';
+            } else {
+                if (nextBtn) nextBtn.style.display = '';
+            }
+            if (step === 1) {
+                if (backBtn) backBtn.textContent = 'Cancel';
+            } else if (step < 5) {
+                if (backBtn) backBtn.textContent = 'Back';
+            }
+            if (nextBtn) {
+                nextBtn.textContent = step === 4 ? 'Register business' : 'Continue';
+                nextBtn.disabled = provisionInFlight;
+            }
+            setOnboardWizardMessage('');
+        }
+
+        function readWizardFields() {
+            return {
+                business_name: ((document.getElementById('ob-business-name') || {}).value || '').trim(),
+                business_email: ((document.getElementById('ob-business-email') || {}).value || '').trim(),
+                business_phone: ((document.getElementById('ob-business-phone') || {}).value || '').trim(),
+                owner_name: ((document.getElementById('ob-owner-name') || {}).value || '').trim(),
+                admin_email: ((document.getElementById('ob-admin-email') || {}).value || '').trim(),
+                admin_password: (document.getElementById('ob-admin-password') || {}).value || '',
+                initial_access: (accessMode || {}).value || 'trial',
+                trial_days: parseInt((document.getElementById('ob-trial-days') || {}).value, 10),
+                plan: (document.getElementById('ob-plan') || {}).value || 'pro',
+                complimentary_reason: (document.getElementById('ob-comp-reason') || {}).value || 'support',
+                complimentary_note: ((document.getElementById('ob-comp-note') || {}).value || '').trim(),
+                complimentary_permanent:
+                    compDurationMode && compDurationMode.value === 'permanent',
+                complimentary_duration_days: parseInt((compDaysInput || {}).value, 10),
+            };
+        }
+
+        function validateStep(step) {
+            const f = readWizardFields();
+            if (step === 1) {
+                if (f.business_name.length < 2) return 'Business name must be at least 2 characters.';
+                if (f.business_name.length > 120) return 'Business name must be at most 120 characters.';
+                if (f.business_phone.length < 6) return 'Business phone must be at least 6 characters.';
+                if (f.business_phone.length > 32) return 'Business phone is too long.';
+                const bizEmailErr = validateClientEmail(f.business_email, false);
+                if (bizEmailErr) return bizEmailErr;
+                return '';
+            }
+            if (step === 2) {
+                if (f.owner_name.length < 2) return 'Administrator name must be at least 2 characters.';
+                if (f.owner_name.length > 120) return 'Administrator name is too long.';
+                const adminEmailErr = validateClientEmail(f.admin_email, true);
+                if (adminEmailErr) return adminEmailErr;
+                const pwErr = validateAdminPassword(f.admin_password);
+                if (pwErr) return pwErr;
+                return '';
+            }
+            if (step === 3) {
+                if (f.initial_access === 'trial') {
+                    const td = (document.getElementById('ob-trial-days') || {}).value;
+                    if (td !== '' && !Number.isNaN(f.trial_days)) {
+                        if (f.trial_days < 1 || f.trial_days > 365) {
+                            return 'Trial duration must be between 1 and 365 days.';
+                        }
+                    }
+                } else {
+                    if (!f.complimentary_permanent) {
+                        if (!f.complimentary_duration_days || f.complimentary_duration_days < 1) {
+                            return 'Enter complimentary duration (at least 1 day).';
+                        }
+                        if (f.complimentary_duration_days > 3650) {
+                            return 'Complimentary duration cannot exceed 3650 days.';
+                        }
+                    }
+                }
+                return '';
+            }
+            if (step === 4) {
+                if (!confirmCheck || !confirmCheck.checked) {
+                    return 'Please confirm provisioning before continuing.';
+                }
+                return '';
+            }
+            return '';
+        }
+
+        function renderReview() {
+            if (!reviewEl) return;
+            const f = readWizardFields();
+            const contactEmail = f.business_email || f.admin_email;
+            let accessHtml;
+            if (f.initial_access === 'trial') {
+                const td = (document.getElementById('ob-trial-days') || {}).value;
+                const daysLabel =
+                    td === '' || Number.isNaN(f.trial_days)
+                        ? 'Server default (' + DEFAULT_TRIAL_DAYS + ' days)'
+                        : f.trial_days + ' days';
+                accessHtml =
+                    '<dt>Initial access</dt><dd>Trial — ' + escapeHtml(daysLabel) + '</dd>';
+            } else {
+                const dur = f.complimentary_permanent
+                    ? 'Permanent (until revoked)'
+                    : f.complimentary_duration_days + ' days';
+                accessHtml =
+                    '<dt>Initial access</dt><dd>Complimentary — ' +
+                    escapeHtml(f.plan) +
+                    ' plan</dd>' +
+                    '<dt>Reason</dt><dd>' +
+                    escapeHtml(f.complimentary_reason) +
+                    '</dd>' +
+                    (f.complimentary_note
+                        ? '<dt>Note</dt><dd>' + escapeHtml(f.complimentary_note) + '</dd>'
+                        : '') +
+                    '<dt>Duration</dt><dd>' +
+                    escapeHtml(dur) +
+                    '</dd>';
+            }
+            reviewEl.innerHTML =
+                '<dl>' +
+                '<dt>Business</dt><dd>' +
+                escapeHtml(f.business_name) +
+                '</dd>' +
+                '<dt>Contact email</dt><dd>' +
+                escapeHtml(contactEmail) +
+                '</dd>' +
+                '<dt>Phone</dt><dd>' +
+                escapeHtml(f.business_phone) +
+                '</dd>' +
+                '<dt>Administrator</dt><dd>' +
+                escapeHtml(f.owner_name) +
+                ' · ' +
+                escapeHtml(f.admin_email) +
+                '</dd>' +
+                accessHtml +
+                '</dl>';
+        }
+
+        function buildProvisionBody() {
+            const f = readWizardFields();
+            const body = {
+                business_name: f.business_name,
+                owner_name: f.owner_name,
+                business_phone: f.business_phone,
+                admin_email: f.admin_email.toLowerCase(),
+                admin_password: f.admin_password,
+                initial_access: f.initial_access,
+            };
+            if (f.business_email) {
+                body.business_email = f.business_email.toLowerCase();
+            }
+            if (f.initial_access === 'trial') {
+                const td = (document.getElementById('ob-trial-days') || {}).value;
+                if (td !== '' && !Number.isNaN(f.trial_days)) {
+                    body.trial_days = f.trial_days;
+                }
+            } else {
+                body.plan = f.plan;
+                body.complimentary_reason = f.complimentary_reason;
+                body.complimentary_permanent = f.complimentary_permanent;
+                if (f.complimentary_note) {
+                    body.complimentary_note = f.complimentary_note;
+                }
+                if (!f.complimentary_permanent) {
+                    body.complimentary_duration_days = f.complimentary_duration_days;
+                }
+            }
+            return body;
+        }
+
+        function renderProvisionResult(data) {
+            if (!resultEl || !data) return;
+            const t = data.tenant || {};
+            const admin = data.admin_user || {};
+            const sub = data.subscription || {};
+            lastProvisionTenantId = t.id;
+            resultEl.innerHTML =
+                '<strong>Business registered successfully</strong><br><br>' +
+                'Business: <strong>' +
+                escapeHtml(t.business_name || '—') +
+                '</strong><br>' +
+                'Business ID: ' +
+                escapeHtml(String(t.id || '—')) +
+                ' · UID ' +
+                escapeHtml(t.tenant_uid || '—') +
+                '<br>Administrator email: ' +
+                escapeHtml(admin.email || '—') +
+                (admin.username
+                    ? '<br>Administrator username: ' + escapeHtml(admin.username)
+                    : '') +
+                '<br>Entitlement: ' +
+                escapeHtml(data.entitlement_mode || '—') +
+                '<br>Access status: ' +
+                escapeHtml(sub.effective_status || t.subscription_status || '—') +
+                (data.complimentary_grant_id
+                    ? '<br>Complimentary grant ID: ' + escapeHtml(String(data.complimentary_grant_id))
+                    : '') +
+                '<p style="margin:12px 0 0;"><button type="button" class="platform-btn platform-btn--secondary" id="ob-open-tenant-detail">Open business details</button></p>';
+            const openDetail = document.getElementById('ob-open-tenant-detail');
+            if (openDetail) {
+                openDetail.addEventListener('click', () => {
+                    closeWizard();
+                    showSection('businesses');
+                    if (lastProvisionTenantId) openTenantDetail(String(lastProvisionTenantId));
+                });
+            }
+        }
+
+        function closeWizard() {
+            const warn = document.getElementById('ob-network-warn');
+            if (warn) warn.remove();
+            purgeWizardSecrets();
+            if (backdrop) backdrop.classList.remove('visible');
+            resetWizardForm();
+            purgeWizardSecrets();
+        }
+
+        function openWizard() {
+            purgeWizardSecrets();
+            resetWizardForm();
+            purgeWizardSecrets();
+            if (backdrop) backdrop.classList.add('visible');
+            const first = document.getElementById('ob-business-name');
+            if (first) first.focus();
+        }
+
+        async function submitProvision() {
+            if (provisionInFlight) return;
+            provisionInFlight = true;
+            if (nextBtn) nextBtn.disabled = true;
+            if (backBtn) backBtn.disabled = true;
+            setOnboardWizardMessage('Provisioning…');
+            try {
+                const data = await postProvisionTenant(buildProvisionBody());
+                purgeWizardSecrets();
+                await loadTenants();
+                renderProvisionResult(data);
+                showStep(5);
+                setOnboardWizardMessage('');
+            } catch (e) {
+                if (e && e.message === 'Unauthorized') return;
+                const msg = (e && e.message) || 'Provisioning failed.';
+                setOnboardWizardMessage(msg, 'error');
+                if (e && (e.isNetwork || e.httpStatus >= 500)) {
+                    const existing = document.getElementById('ob-network-warn');
+                    if (!existing && backdrop) {
+                        const warn = document.createElement('div');
+                        warn.id = 'ob-network-warn';
+                        warn.className = 'onboard-network-warn';
+                        warn.textContent =
+                            'If you are unsure whether registration completed, refresh the Businesses list and search for this email before submitting again.';
+                        const msgEl = document.getElementById('onboard-wizard-msg');
+                        if (msgEl && msgEl.parentNode) {
+                            msgEl.parentNode.insertBefore(warn, msgEl.nextSibling);
+                        }
+                    }
+                }
+            } finally {
+                provisionInFlight = false;
+                if (nextBtn && currentStep !== 5) nextBtn.disabled = false;
+                if (backBtn) backBtn.disabled = false;
+            }
+        }
+
+        if (accessMode) {
+            accessMode.addEventListener('change', syncAccessPanels);
+        }
+        if (compDurationMode) {
+            compDurationMode.addEventListener('change', syncCompDurationFields);
+        }
+        syncAccessPanels();
+        syncCompDurationFields();
+
+        if (openBtn) {
+            openBtn.addEventListener('click', openWizard);
+        }
+        if (backdrop) {
+            backdrop.addEventListener('click', (e) => {
+                if (e.target === backdrop && !provisionInFlight) closeWizard();
+            });
+        }
+        if (backBtn) {
+            backBtn.addEventListener('click', () => {
+                if (isCancelBackAction()) {
+                    if (!provisionInFlight) closeWizard();
+                    return;
+                }
+                const warn = document.getElementById('ob-network-warn');
+                if (warn) warn.remove();
+                showStep(currentStep - 1);
+            });
+        }
+        if (nextBtn) {
+            nextBtn.addEventListener('click', async () => {
+                const err = validateStep(currentStep);
+                if (err) {
+                    setOnboardWizardMessage(err, 'error');
+                    return;
+                }
+                if (currentStep === 4) {
+                    await submitProvision();
+                    return;
+                }
+                const warn = document.getElementById('ob-network-warn');
+                if (warn) warn.remove();
+                showStep(currentStep + 1);
+            });
+        }
+    }
+
     function wireCompGrantModal() {
         const backdrop = document.getElementById('comp-grant-modal-backdrop');
         const cancel = document.getElementById('comp-grant-modal-cancel');
@@ -1327,6 +2234,8 @@
         wireResetModal();
         wireGrantModal();
         wireCompGrantModal();
+        wireEditProfileModal();
+        wireOnboardWizard();
 
         document.querySelectorAll('.js-platform-nav').forEach((btn) => {
             btn.addEventListener('click', () => loadSection(btn.getAttribute('data-section')));

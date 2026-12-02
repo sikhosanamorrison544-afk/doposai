@@ -20,6 +20,7 @@ from .config import PLATFORM_BRAND_NAME, PLATFORM_MOTTO, WEB_PUBLIC_URL
 from .database import SessionLocal, get_db
 from .deferred_tasks import run_in_background
 from .billing import service as billing_service
+from . import tenant_provision
 from .email_service import EmailService
 from .firestore_service import fetch_tenant_subscription, upsert_tenant_security_record
 from .models import StoreSettings, User
@@ -345,77 +346,34 @@ def _auth_response_with_cookie(body: AuthResponse) -> JSONResponse:
 def auth_register(request: Request, body: RegisterBody, db: Session = Depends(get_db)):
     _rate_limit(request, "register", max_calls=10, window_sec=300)
     email_norm = body.email.strip().lower()
-    existing = (
-        db.query(User)
-        .filter(User.email.isnot(None), func.lower(User.email) == email_norm)
-        .first()
-    )
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    base_username = email_norm.split("@")[0] + "-" + _slug(body.business_name)[:20]
-    username = base_username
-    n = 0
-    while db.query(User).filter(User.username == username).first():
-        n += 1
-        username = f"{base_username}-{n}"
-
-    tenant_uid = str(uuid.uuid4())
-    trial_end = datetime.utcnow() + timedelta(days=14)
-    tenant = Tenant(
-        tenant_uid=tenant_uid,
-        name=body.business_name.strip(),
-        owner_name=body.owner_name.strip(),
-        phone=body.phone.strip(),
-        email=email_norm,
-        is_active=True,
-        subscription_status="trial",
-        trial_ends_at=trial_end,
-        firestore_doc_id=None,
-    )
-    db.add(tenant)
-    db.flush()
-
-    user = User(
-        username=username,
-        full_name=body.owner_name.strip(),
-        email=email_norm,
-        password_hash=auth.get_password_hash(body.password),
-        role="admin",
-        tenant_id=tenant.id,
-        is_active=True,
-    )
-    db.add(user)
-    db.flush()
-
-    db.add(
-        StoreSettings(
-            tenant_id=tenant.id,
-            store_name=body.business_name.strip(),
-            store_phone=body.phone.strip() or None,
-            store_location=None,
+    try:
+        outcome = tenant_provision.provision_new_business(
+            db,
+            business_name=body.business_name,
+            owner_name=body.owner_name,
+            business_phone=body.phone,
+            admin_email=email_norm,
+            admin_password=body.password,
+            business_email=email_norm,
+            entitlement=tenant_provision.EntitlementSpec(mode="trial"),
+            provision_source="public_register",
         )
-    )
-
-    billing_service.create_trial_subscription(db, tenant, sync_firestore=False)
+    except tenant_provision.ProvisionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     db.commit()
-    db.refresh(user)
-    db.refresh(tenant)
+    db.refresh(outcome.admin_user)
+    db.refresh(outcome.tenant)
+    tenant_uid = outcome.tenant_uid
+    user = outcome.admin_user
+    tenant = outcome.tenant
     logger.info("Registered tenant %s user %s", tenant_uid, user.username)
 
-    security_payload = {
-        "tenant_uid": tenant_uid,
-        "business_name": tenant.name,
-        "owner_email": email_norm,
-        "subscription_status": "trial",
-        "trial_ends_at": trial_end.isoformat() + "Z",
-        "created_at": datetime.utcnow().isoformat() + "Z",
-    }
     run_in_background(
         "register-firestore",
         _register_cloud_sync,
         tenant.id,
         tenant_uid,
-        security_payload,
+        outcome.firestore_security_payload or {},
     )
     return _auth_response_with_cookie(_issue_tokens(db, user, tenant))
 

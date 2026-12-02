@@ -58,6 +58,24 @@
         return (Number(n) || 0).toLocaleString();
     }
 
+    async function initPlatformOwnerEntry() {
+        const el = $('ov-platform-owner');
+        if (!el) return;
+        try {
+            const res = await fetch('/api/platform/access', {
+                headers: { Authorization: 'Bearer ' + token },
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data && data.is_platform_owner === true) {
+                el.hidden = false;
+                el.removeAttribute('hidden');
+            }
+        } catch (_) {
+            /* non-platform owners and transient failures: leave link hidden */
+        }
+    }
+
     async function api(path) {
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timeoutId = controller
@@ -615,6 +633,7 @@
             });
         });
 
+        void initPlatformOwnerEntry();
         loadDashboard();
     });
 })();
