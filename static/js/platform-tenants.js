@@ -989,39 +989,47 @@
     const _tenantsById = new Map();
 
     let _allTenants = [];
+    // Coalesce concurrent loadTenants() callers (Grants modal + section refresh).
+    let _tenantsLoadPromise = null;
 
-    async function loadTenants() {
-        const errEl = document.getElementById('platform-error');
-        const loadingEl = document.getElementById('platform-loading');
-        const tableWrap = document.getElementById('platform-table-container');
-        const body = document.getElementById('platform-tenants-body');
-        const refreshBtn = document.getElementById('platform-refresh-btn');
+    function loadTenants() {
+        if (_tenantsLoadPromise) return _tenantsLoadPromise;
+        _tenantsLoadPromise = (async () => {
+            const errEl = document.getElementById('platform-error');
+            const loadingEl = document.getElementById('platform-loading');
+            const tableWrap = document.getElementById('platform-table-container');
+            const refreshBtn = document.getElementById('platform-refresh-btn');
 
-        if (errEl) errEl.style.display = 'none';
-        if (loadingEl) loadingEl.style.display = 'flex';
-        if (refreshBtn) refreshBtn.disabled = true;
+            if (errEl) errEl.style.display = 'none';
+            if (loadingEl) loadingEl.style.display = 'flex';
+            if (refreshBtn) refreshBtn.disabled = true;
 
-        try {
-            const rows = await platformFetchJson('/api/platform/tenants');
-            if (loadingEl) loadingEl.style.display = 'none';
-            _allTenants = Array.isArray(rows) ? rows : [];
-            _tenantsById.clear();
-            _allTenants.forEach((r) => _tenantsById.set(String(r.id), r));
-            renderTenantRows(_allTenants);
-            renderSubscriptionsTable(_allTenants);
-            if (tableWrap) tableWrap.style.display = 'block';
-        } catch (e) {
-            if (loadingEl) loadingEl.style.display = 'none';
-            if (e && e.message === 'Unauthorized') return;
-            if (errEl) {
-                errEl.textContent =
-                    e.message ||
-                    'Could not load businesses. If you are the platform owner, set PLATFORM_OWNER_EMAILS on the server to include your account email.';
-                errEl.style.display = 'block';
+            try {
+                const rows = await platformFetchJson('/api/platform/tenants');
+                if (loadingEl) loadingEl.style.display = 'none';
+                _allTenants = Array.isArray(rows) ? rows : [];
+                _tenantsById.clear();
+                _allTenants.forEach((r) => _tenantsById.set(String(r.id), r));
+                renderTenantRows(_allTenants);
+                renderSubscriptionsTable(_allTenants);
+                if (tableWrap) tableWrap.style.display = 'block';
+                return true;
+            } catch (e) {
+                if (loadingEl) loadingEl.style.display = 'none';
+                if (e && e.message === 'Unauthorized') return false;
+                if (errEl) {
+                    errEl.textContent =
+                        e.message ||
+                        'Could not load businesses. If you are the platform owner, set PLATFORM_OWNER_EMAILS on the server to include your account email.';
+                    errEl.style.display = 'block';
+                }
+                return false;
+            } finally {
+                if (refreshBtn) refreshBtn.disabled = false;
+                _tenantsLoadPromise = null;
             }
-        } finally {
-            if (refreshBtn) refreshBtn.disabled = false;
-        }
+        })();
+        return _tenantsLoadPromise;
     }
 
     function renderTenantRows(rows) {
@@ -2333,9 +2341,11 @@
             await refreshFreeAccessStatus(row.id);
         } else {
             delete m.backdrop.dataset.tenantId;
-            populateFreeAccessBusinessPicker();
             if (m.pickerWrap) m.pickerWrap.style.display = '';
-            if (m.picker) m.picker.value = '';
+            if (m.picker) {
+                m.picker.value = '';
+                m.picker.disabled = false;
+            }
             if (m.businessName) m.businessName.textContent = 'Select a business';
             renderFreeAccessStatus(null, false);
             if (m.status) {
@@ -2343,6 +2353,32 @@
             }
             if (m.revokeBtn) m.revokeBtn.style.display = 'none';
             m.backdrop.classList.add('visible');
+
+            // Grants opens this modal without visiting Businesses, so the
+            // in-memory tenant cache may be empty — load before populating.
+            if (_tenantsById.size === 0) {
+                setFreeAccessMessage('Loading businesses…', '');
+                if (m.picker) {
+                    m.picker.innerHTML = '<option value="">Loading businesses…</option>';
+                    m.picker.disabled = true;
+                }
+                const loaded = await loadTenants();
+                if (m.picker) m.picker.disabled = false;
+                if (!loaded) {
+                    setFreeAccessMessage(
+                        'Could not load businesses. Open Businesses or tap Refresh, then try again.',
+                        'error',
+                    );
+                    if (m.picker) {
+                        m.picker.innerHTML =
+                            '<option value="">Could not load businesses</option>';
+                    }
+                    return;
+                }
+                setFreeAccessMessage('');
+            }
+            populateFreeAccessBusinessPicker();
+            if (m.picker) m.picker.value = '';
         }
     }
 
