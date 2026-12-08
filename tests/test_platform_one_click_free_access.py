@@ -180,6 +180,22 @@ def test_free_access_ui_has_no_business_id_input():
     assert "No Business ID entry required" in free_modal
 
 
+def test_platform_tenants_js_cache_bust_version_is_current():
+    """Force Cloudflare/browser to fetch the tenant-loading fix after deploy.
+
+    Production HTML previously kept ?v=12 across the dropdown fix, so doposai.com
+    could keep serving a stale platform-tenants.js (CF max-age=14400).
+    """
+    html = Path("templates/platform-tenants.html").read_text(encoding="utf-8")
+    assert 'src="/static/js/platform-tenants.js?v=13"' in html
+    assert "platform-tenants.js?v=12" not in html
+    js = Path("static/js/platform-tenants.js").read_text(encoding="utf-8")
+    # Asset referenced by v=13 must still include the empty-cache tenant load.
+    assert "_tenantsById.size === 0" in js
+    assert "await loadTenants()" in js
+    assert "populateFreeAccessBusinessPicker()" in js
+
+
 def test_free_access_js_uses_selected_tenant_id_and_refreshes():
     js = Path("static/js/platform-tenants.js").read_text(encoding="utf-8")
     assert "function openFreeAccessModal" in js
