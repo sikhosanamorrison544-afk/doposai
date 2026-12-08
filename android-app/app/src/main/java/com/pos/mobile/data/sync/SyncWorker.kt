@@ -161,6 +161,7 @@ class SyncWorker(
             branchDao = db.branchDao(),
             enterpriseCacheDao = db.enterpriseCacheDao(),
             baseUrl = baseUrl,
+            database = db,
         )
 
         fun createApi(baseUrl: String, readTimeoutSec: Long = 25): ApiService {

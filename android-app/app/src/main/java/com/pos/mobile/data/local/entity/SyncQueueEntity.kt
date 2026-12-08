@@ -18,11 +18,23 @@ data class SyncQueueEntity(
     val status: String = STATUS_PENDING,
     /** Stable UUID sent as client_sale_id so server retries are idempotent. */
     val clientSaleUuid: String? = null,
+    /** HTTP status from the last createSale response (null if network/unknown). */
+    val lastHttpStatus: Int? = null,
+    /**
+     * When set, local stock for this rejected sale was restored exactly once.
+     * Status should be [STATUS_REJECTED]; row is retained for audit.
+     */
+    val stockReconciledAt: Long? = null,
 ) {
     companion object {
         const val STATUS_PENDING = "pending"
         const val STATUS_SYNCING = "syncing"
         const val STATUS_SYNCED = "synced"
         const val STATUS_FAILED = "failed"
+        /**
+         * Confirmed server rejection; local stock restored; does not block catalogue refresh.
+         * Sale/receipt rows remain for history.
+         */
+        const val STATUS_REJECTED = "rejected"
     }
 }

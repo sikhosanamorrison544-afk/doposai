@@ -45,6 +45,10 @@ interface ProductDao {
     @Query("UPDATE products SET stockQty = stockQty - :qty WHERE id = :productId")
     suspend fun deductStock(productId: Int, qty: Double)
 
+    /** Inverse of [deductStock] for confirmed-rejected sale reconciliation (exactly once). */
+    @Query("UPDATE products SET stockQty = stockQty + :qty WHERE id = :productId")
+    suspend fun restoreStock(productId: Int, qty: Double)
+
     @Query("DELETE FROM products")
     suspend fun deleteAll()
 }

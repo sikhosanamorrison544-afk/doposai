@@ -185,13 +185,28 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val completion = withContext(Dispatchers.IO) {
-                    // Fast checkout: use local DB only — no network calls before print.
-                    val productsById = productDao.getAllActiveList().associateBy { it.id }
+                    // Online: refresh cart stock from API (same JWT/branch as createSale).
+                    // Offline: validate against Room. Never replace the full catalogue here.
+                    val roomProductsById = productDao.getAllActiveList().associateBy { it.id }
                     if (online) {
-                        WebPosRules.checkoutStockIssues(cartList, productsById)?.let { stockErr ->
+                        val token = authToken?.trim().orEmpty()
+                        if (token.isEmpty()) {
                             throw IllegalStateException(
-                                "Transaction blocked: $stockErr. Receipt will NOT be printed.",
+                                "Transaction blocked: not signed in for online stock check. Receipt will NOT be printed.",
                             )
+                        }
+                        val api = createApi()
+                        val refresh = CheckoutStockRefresh.fetchSnapshots(
+                            api = api,
+                            authToken = token,
+                            productIds = cartList.map { it.product.id }.toSet(),
+                        )
+                        CheckoutStockGate.onlineGateMessage(cartList, refresh)?.let { stockErr ->
+                            throw IllegalStateException(stockErr)
+                        }
+                    } else {
+                        CheckoutStockGate.offlineGateMessage(cartList, roomProductsById)?.let { stockErr ->
+                            throw IllegalStateException(stockErr)
                         }
                     }
                     val customerId: Int? = null

@@ -308,6 +308,9 @@ data class ProductDto(
     val category_id: Int?,
     val stock_qty: Double,
     val reserved_qty: Double = 0.0,
+    /** Branch-aware available qty from API when X-Branch/JWT branch context applies (string from fmt_qty). */
+    @com.google.gson.annotations.SerializedName("availableQty")
+    val availableQty: String? = null,
     val selling_price: Double,
     val cost_price: Double,
     @com.google.gson.annotations.SerializedName("is_active")

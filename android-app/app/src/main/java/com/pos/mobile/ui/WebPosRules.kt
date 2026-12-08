@@ -34,26 +34,19 @@ object WebPosRules {
         }
     }
 
-    /** Blocks checkout (web completeSale stock pre-check). */
+    /**
+     * Room-based stock issues (cart warnings / offline gate via [CheckoutStockGate]).
+     * Online checkout uses [CheckoutStockGate.onlineGateMessage] with a fresh API snapshot.
+     */
     fun checkoutStockIssues(
         lines: List<CartLine>,
         productsById: Map<Int, ProductEntity>,
     ): String? {
-        val issues = mutableListOf<String>()
-        for (line in lines) {
-            val product = productsById[line.product.id] ?: line.product
-            val requested = CartMath.normalizedQty(line.quantity)
-            val available = availableStock(product)
-            val reserved = product.reservedQty
-            val totalStock = product.stockQty
-            when {
-                available <= 0 ->
-                    issues += "${line.product.name} - Out of stock (Available: 0, Reserved: $reserved, Total: $totalStock, Requested: $requested)"
-                available < requested ->
-                    issues += "${line.product.name} - Insufficient stock (Available: $available, Reserved: $reserved, Total: $totalStock, Requested: $requested)"
-            }
+        val snapshots = lines.associate { line ->
+            val entity = productsById[line.product.id] ?: line.product
+            line.product.id to CheckoutStockGate.snapshotFromEntity(entity)
         }
-        return issues.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        return CheckoutStockGate.checkoutStockIssues(lines, snapshots)
     }
 
     fun validatePayments(totalPay: Double, saleTotal: Double): String? = when {

@@ -8,6 +8,9 @@ interface SyncQueueDao {
     @Query("SELECT * FROM sync_queue WHERE status = :status ORDER BY createdAt ASC")
     suspend fun getByStatus(status: String): List<SyncQueueEntity>
 
+    @Query("SELECT * FROM sync_queue WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): SyncQueueEntity?
+
     @Query("SELECT COUNT(*) FROM sync_queue WHERE status = :status")
     suspend fun countByStatus(status: String): Int
 
@@ -20,11 +23,56 @@ interface SyncQueueDao {
     @Query("UPDATE sync_queue SET status = :status, lastError = :error WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String, error: String? = null)
 
+    @Query(
+        """
+        UPDATE sync_queue
+        SET status = :status, lastError = :error, lastHttpStatus = :httpStatus
+        WHERE id = :id
+        """,
+    )
+    suspend fun updateStatusWithHttp(
+        id: Long,
+        status: String,
+        error: String?,
+        httpStatus: Int?,
+    )
+
     @Query("UPDATE sync_queue SET retryCount = retryCount + 1, lastError = :error WHERE id = :id")
     suspend fun incrementRetry(id: Long, error: String?)
 
+    @Query(
+        """
+        UPDATE sync_queue
+        SET retryCount = retryCount + 1, lastError = :error, lastHttpStatus = :httpStatus
+        WHERE id = :id
+        """,
+    )
+    suspend fun incrementRetryWithHttp(id: Long, error: String?, httpStatus: Int?)
+
     @Query("UPDATE sync_queue SET clientSaleUuid = :uuid WHERE id = :id")
     suspend fun setClientSaleUuid(id: Long, uuid: String)
+
+    /**
+     * Mark confirmed rejection as reconciled after local stock restore.
+     * No-op if stockReconciledAt is already set (survives process restart / retries).
+     */
+    @Query(
+        """
+        UPDATE sync_queue
+        SET status = :rejectedStatus,
+            stockReconciledAt = :reconciledAt,
+            lastHttpStatus = COALESCE(:httpStatus, lastHttpStatus),
+            lastError = COALESCE(:error, lastError)
+        WHERE id = :id AND stockReconciledAt IS NULL
+        """,
+    )
+    suspend fun markStockReconciledIfNeeded(
+        id: Long,
+        rejectedStatus: String,
+        reconciledAt: Long,
+        httpStatus: Int?,
+        error: String?,
+    ): Int
 
     @Query(
         """
@@ -84,8 +132,8 @@ interface SyncQueueDao {
     suspend fun requeueOrphanedSyncing(): Int
 
     /**
-     * Sales not yet acknowledged by the server (includes `failed` rows).
-     * Catalog pull must not run while any remain — local stock was already deducted.
+     * Sales not yet acknowledged by the server (includes unresolved `failed` rows).
+     * Confirmed-rejected + stock-reconciled rows use status `rejected` and do not block.
      */
     @Query(
         """

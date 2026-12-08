@@ -9,11 +9,13 @@ import com.pos.mobile.data.remote.ApiService
 import com.pos.mobile.data.remote.SaleCreateDto
 import com.pos.mobile.data.remote.SaleItemInputDto
 import com.pos.mobile.data.remote.PaymentInputDto
+import com.pos.mobile.sync.FailedSaleReconciliation
 import com.pos.mobile.sync.MasterSyncEndpoints
 import com.pos.mobile.sync.MasterSyncResult
 import com.pos.mobile.sync.OfflineCacheKeys
 import com.pos.mobile.sync.SaleSyncLog
 import com.pos.mobile.sync.SyncPolicy
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -42,6 +44,7 @@ class SyncRepository(
     private val branchDao: BranchDao,
     private val enterpriseCacheDao: EnterpriseCacheDao,
     private val baseUrl: String,
+    private val database: com.pos.mobile.data.local.AppDatabase? = null,
 ) {
     companion object {
         private const val TAG = "SyncRepository"
@@ -231,24 +234,26 @@ class SyncRepository(
             val response = api.createSale("Bearer $token", dto)
             if (!response.isSuccessful) {
                 val code = response.code()
-                val err = response.errorBody()?.string() ?: "HTTP $code"
+                val err = (response.errorBody()?.string() ?: "HTTP $code").take(500)
                 // Auth failures keep the sale queued forever until refresh/re-login.
                 if (!SyncPolicy.isAuthHttp(code)) {
-                    syncQueueDao.incrementRetry(queueItem.id, err)
+                    syncQueueDao.incrementRetryWithHttp(queueItem.id, err, code)
                 } else {
-                    syncQueueDao.updateStatus(
+                    syncQueueDao.updateStatusWithHttp(
                         queueItem.id,
                         SyncQueueEntity.STATUS_PENDING,
-                        err.take(500),
+                        err,
+                        code,
                     )
                 }
                 val attempts = if (SyncPolicy.isAuthHttp(code)) queueItem.retryCount else queueItem.retryCount + 1
                 val markFailed = SyncPolicy.shouldMarkFailed(code, attempts, err)
                 if (markFailed) {
-                    syncQueueDao.updateStatus(
+                    syncQueueDao.updateStatusWithHttp(
                         queueItem.id,
                         SyncQueueEntity.STATUS_FAILED,
-                        err.take(500),
+                        err,
+                        code,
                     )
                     SaleSyncLog.event(
                         clientSaleId = clientUuid,
@@ -260,11 +265,21 @@ class SyncRepository(
                         result = "HTTP_$code",
                         action = "retain_failed",
                     )
+                    // Confirmed unprocessed rejection → restore Room stock once; unblock catalog.
+                    maybeReconcileFailedSale(
+                        queueItem.copy(
+                            status = SyncQueueEntity.STATUS_FAILED,
+                            lastError = err,
+                            lastHttpStatus = code,
+                            retryCount = attempts,
+                        ),
+                    )
                 } else {
-                    syncQueueDao.updateStatus(
+                    syncQueueDao.updateStatusWithHttp(
                         queueItem.id,
                         SyncQueueEntity.STATUS_PENDING,
-                        err.take(500),
+                        err,
+                        code,
                     )
                     SaleSyncLog.event(
                         clientSaleId = clientUuid,
@@ -301,20 +316,24 @@ class SyncRepository(
             Result.success(serverId)
         } catch (e: Exception) {
             val errType = e.javaClass.simpleName
-            syncQueueDao.incrementRetry(queueItem.id, e.message)
+            val errMsg = e.message?.take(500)
+            // No HTTP code → outcome unknown; never restore stock here.
+            syncQueueDao.incrementRetryWithHttp(queueItem.id, errMsg, null)
             val attempts = queueItem.retryCount + 1
             val markFailed = SyncPolicy.shouldMarkFailed(null, attempts, e.message)
             if (markFailed) {
-                syncQueueDao.updateStatus(
+                syncQueueDao.updateStatusWithHttp(
                     queueItem.id,
                     SyncQueueEntity.STATUS_FAILED,
-                    e.message?.take(500),
+                    errMsg,
+                    null,
                 )
             } else {
-                syncQueueDao.updateStatus(
+                syncQueueDao.updateStatusWithHttp(
                     queueItem.id,
                     SyncQueueEntity.STATUS_PENDING,
-                    e.message?.take(500),
+                    errMsg,
+                    null,
                 )
             }
             SaleSyncLog.event(
@@ -328,6 +347,80 @@ class SyncRepository(
             )
             Result.failure(e)
         }
+    }
+
+    /**
+     * For confirmed server rejections (sale not committed), restore local deductions
+     * exactly once and mark the queue row [SyncQueueEntity.STATUS_REJECTED] so catalogue
+     * refresh can proceed. Unknown / 409 / timeout outcomes are never restored.
+     *
+     * Stock restore + durable marker run in one SQLite transaction so a crash cannot
+     * double-restore or leave a reconciled flag without restore (and vice versa).
+     */
+    suspend fun maybeReconcileFailedSale(queueItem: SyncQueueEntity): Boolean {
+        // Require a Room database handle so restore + marker are atomic. Never
+        // restore outside a transaction (could leave stock changed without marker).
+        val db = database
+        if (db == null) {
+            Log.w(TAG, "Skip failed-sale reconcile: AppDatabase not provided")
+            return false
+        }
+        return db.withTransaction {
+            reconcileFailedSaleUnlocked(queueItem)
+        }
+    }
+
+    private suspend fun reconcileFailedSaleUnlocked(queueItem: SyncQueueEntity): Boolean {
+        val fresh = syncQueueDao.getById(queueItem.id) ?: return false
+        if (!FailedSaleReconciliation.shouldRestoreLocalStock(
+                status = fresh.status,
+                stockReconciledAt = fresh.stockReconciledAt,
+                lastHttpStatus = fresh.lastHttpStatus,
+                lastError = fresh.lastError,
+            )
+        ) {
+            return false
+        }
+        val httpCode = FailedSaleReconciliation.inferHttpStatus(
+            fresh.lastHttpStatus,
+            fresh.lastError,
+        )
+        val items = saleItemDao.getBySaleLocalId(fresh.saleLocalId)
+        val now = System.currentTimeMillis()
+        val claimed = syncQueueDao.markStockReconciledIfNeeded(
+            id = fresh.id,
+            rejectedStatus = SyncQueueEntity.STATUS_REJECTED,
+            reconciledAt = now,
+            httpStatus = httpCode,
+            error = fresh.lastError,
+        )
+        if (claimed == 0) return false
+        for (item in items) {
+            productDao.restoreStock(item.productId, item.quantity.toDouble())
+        }
+        SaleSyncLog.event(
+            clientSaleId = fresh.clientSaleUuid,
+            queueId = fresh.id,
+            status = SyncQueueEntity.STATUS_REJECTED,
+            endpoint = "/api/sales",
+            httpStatus = httpCode,
+            result = "STOCK_RESTORED",
+            action = "reconcile_rejected",
+        )
+        Log.i(
+            TAG,
+            "Reconciled rejected sale queue id=${fresh.id}: restored ${items.size} line(s)",
+        )
+        return true
+    }
+
+    /** Sweep existing FAILED rows that are confirmed rejections (e.g. after app upgrade). */
+    suspend fun reconcileConfirmedRejectedSales(): Int = withContext(Dispatchers.IO) {
+        var n = 0
+        for (item in syncQueueDao.getByStatus(SyncQueueEntity.STATUS_FAILED)) {
+            if (maybeReconcileFailedSale(item)) n++
+        }
+        n
     }
 
     suspend fun getPendingSyncCount(): Int = withContext(Dispatchers.IO) {
@@ -350,6 +443,12 @@ class SyncRepository(
                 action = "retry",
                 attempt = orphans,
             )
+        }
+        // Restore stock for confirmed rejections before requeue so they become
+        // STATUS_REJECTED and no longer block catalogue refresh.
+        val reconciled = reconcileConfirmedRejectedSales()
+        if (reconciled > 0) {
+            Log.i(TAG, "Reconciled $reconciled confirmed-rejected sale(s)")
         }
         syncQueueDao.requeueRetriableFailed(SyncPolicy.MAX_PUSH_ATTEMPTS)
         val recovered = syncQueueDao.requeueRecoverableFailed()
