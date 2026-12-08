@@ -1159,7 +1159,7 @@
                 </section>
 
                 <section id="section-subscriptions" class="platform-section">
-                    <p class="platform-kv" style="margin-bottom:12px;">Subscription status is derived from paid, trial, and complimentary entitlements. Use <strong>Grant subscription</strong> or <strong>Revoke subscription</strong> below, or the same actions under <strong>Businesses → Actions</strong>.</p>
+                    <p class="platform-kv" style="margin-bottom:12px;">Subscription status is derived from paid, trial, and complimentary entitlements. Use <strong>Grant Free Access</strong>, <strong>Grant subscription</strong>, or <strong>Revoke subscription</strong> below, or the same actions under <strong>Businesses → Actions</strong>.</p>
                     <div class="platform-table-card">
                         <div class="platform-table-scroll">
                             <table class="platform-table" style="min-width:1100px;">
@@ -1345,47 +1345,72 @@
     </div>
 </div>
 
-<div id="comp-grant-modal-backdrop" class="reset-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="comp-grant-modal-title">
+<div id="free-access-modal-backdrop" class="reset-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="free-access-modal-title">
     <div class="reset-modal">
-        <h2 id="comp-grant-modal-title">Grant complimentary access</h2>
-        <p class="ctx">Creates an auditable free-access entitlement. No payment transaction is created.</p>
+        <h2 id="free-access-modal-title">Grant Free Access</h2>
+        <p class="ctx">Complimentary access for <strong id="free-access-business-name">—</strong>. No Business ID entry required.</p>
+        <p class="hint" style="margin-top:0;">Creates an audited free-access entitlement. No payment transaction is created.</p>
 
-        <label for="comp-grant-tenant">Business ID</label>
-        <input type="number" id="comp-grant-tenant" min="1" placeholder="Tenant / business ID">
+        <div id="free-access-business-picker-wrap" style="display:none;">
+            <label for="free-access-business-select">Select business</label>
+            <select id="free-access-business-select">
+                <option value="">Choose a business…</option>
+            </select>
+        </div>
 
-        <label for="comp-grant-plan">Plan</label>
-        <select id="comp-grant-plan">
+        <div id="free-access-status" class="grant-entitlement-panel" role="status" aria-live="polite">
+            Loading current access status…
+        </div>
+
+        <fieldset id="free-access-options" style="border:1px solid rgba(0,0,0,0.12);border-radius:8px;padding:12px 14px;margin:0 0 12px;">
+            <legend style="padding:0 6px;font-size:13px;font-weight:600;">Access options</legend>
+            <label style="display:flex;align-items:flex-start;gap:8px;margin-bottom:10px;font-size:13px;">
+                <input type="radio" name="free-access-kind" id="free-access-kind-permanent" value="permanent" checked style="margin-top:3px;">
+                <span>
+                    <strong>Permanent Free Access</strong><br>
+                    <span style="color:rgba(26,26,26,0.65);">No expiry date. Remains active until an authorised administrator revokes it.</span>
+                </span>
+            </label>
+            <label style="display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;font-size:13px;">
+                <input type="radio" name="free-access-kind" id="free-access-kind-timed" value="timed" style="margin-top:3px;">
+                <span>
+                    <strong>Time-Limited Free Access</strong><br>
+                    <span style="color:rgba(26,26,26,0.65);">Expires after the number of days you specify.</span>
+                </span>
+            </label>
+            <label for="free-access-days" id="free-access-days-label">Number of days</label>
+            <input type="number" id="free-access-days" min="1" max="3650" value="30" disabled>
+        </fieldset>
+
+        <label for="free-access-plan">Plan</label>
+        <select id="free-access-plan">
             <option value="starter">Starter</option>
             <option value="business">Business</option>
             <option value="pro" selected>Pro</option>
         </select>
 
-        <label for="comp-grant-reason">Reason</label>
-        <select id="comp-grant-reason">
+        <label for="free-access-reason">Reason</label>
+        <select id="free-access-reason">
             <option value="promotional">Promotional access</option>
             <option value="demo">Product demonstration</option>
             <option value="testing">Testing</option>
             <option value="partnership">Partnership</option>
             <option value="special">Special approval</option>
-            <option value="support">Customer support</option>
+            <option value="support" selected>Customer support</option>
         </select>
 
-        <label for="comp-grant-duration">Duration</label>
-        <select id="comp-grant-duration">
-            <option value="30">30 days</option>
-            <option value="90">90 days</option>
-            <option value="365">1 year</option>
-            <option value="permanent" selected>Permanent (until revoked)</option>
-        </select>
+        <label for="free-access-note">Note (optional)</label>
+        <input type="text" id="free-access-note" placeholder="Optional details for the audit log" maxlength="500">
 
-        <label for="comp-grant-note">Reason note</label>
-        <input type="text" id="comp-grant-note" placeholder="Optional details for the audit log">
+        <div id="free-access-review" class="grant-entitlement-panel" style="display:none;" role="region" aria-label="Grant confirmation"></div>
 
-        <div class="modal-msg" id="comp-grant-modal-msg" role="status" aria-live="polite"></div>
+        <div class="modal-msg" id="free-access-modal-msg" role="status" aria-live="polite"></div>
 
-        <div class="actions">
-            <button type="button" class="cancel" id="comp-grant-modal-cancel">Cancel</button>
-            <button type="button" class="confirm" id="comp-grant-modal-confirm" style="background:#0369a1;">Confirm grant</button>
+        <div class="actions" style="flex-wrap:wrap;gap:8px;">
+            <button type="button" class="cancel" id="free-access-modal-cancel">Cancel</button>
+            <button type="button" class="confirm" id="free-access-revoke-btn" style="display:none;background:#b91c1c;">Revoke free access</button>
+            <button type="button" class="confirm" id="free-access-review-btn" style="background:#0369a1;">Review grant</button>
+            <button type="button" class="confirm" id="free-access-confirm-btn" style="display:none;background:#15803d;">Confirm grant</button>
         </div>
     </div>
 </div>
