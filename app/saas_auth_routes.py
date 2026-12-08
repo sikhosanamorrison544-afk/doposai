@@ -259,7 +259,10 @@ def _subscription_effective(db: Session, tenant: Optional[Tenant]) -> str:
         return "active"
     try:
         sub = billing_service.get_or_create_subscription(db, tenant)
-        eff, _, _ = billing_service.effective_status(sub, tenant)
+        # Pass db so complimentary grants (and platform-owner Pro) are evaluated.
+        # Without db, effective_status skips grant lookup and login/refresh/verify
+        # can report expired/trial while an active complimentary grant exists.
+        eff, _, _ = billing_service.effective_status(sub, tenant, db=db)
         return eff
     except Exception:
         if tenant.subscription_status == "trial" and tenant.trial_ends_at:
