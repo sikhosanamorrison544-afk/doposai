@@ -1,63 +1,24 @@
 #!/bin/sh
-# Bind PORT immediately for Render's port scan; run DB migrations in the background.
+# Bind PORT only after required PostgreSQL schema init succeeds.
 set -e
-
-_run_migrations() {
-  echo "[migrate] background migrations starting"
-  if [ -n "${DATABASE_URL:-}" ] && echo "$DATABASE_URL" | grep -q '^postgresql'; then
-    set +e
-    alembic upgrade head
-    _alembic_rc=$?
-    set -e
-    if [ "$_alembic_rc" != 0 ]; then
-      echo "WARN: alembic upgrade head exited ${_alembic_rc}"
-    fi
-    python3 migrate_billing_paynow.py || {
-      echo "WARN: migrate_billing_paynow.py failed (non-fatal)"
-    }
-    python3 migrate_enterprise.py || {
-      echo "WARN: migrate_enterprise.py failed (non-fatal)"
-    }
-    python3 migrate_refunds.py || {
-      echo "WARN: migrate_refunds.py failed (non-fatal)"
-    }
-    python3 migrate_financial_accuracy.py --verify || {
-      echo "WARN: migrate_financial_accuracy.py failed (non-fatal)"
-    }
-    python3 migrate_import_jobs.py || {
-      echo "WARN: migrate_import_jobs.py failed (non-fatal)"
-    }
-    python3 migrate_whatsapp.py || {
-      echo "WARN: migrate_whatsapp.py failed (non-fatal)"
-    }
-    python3 migrate_remove_legacy_brand.py || {
-      echo "WARN: migrate_remove_legacy_brand.py failed (non-fatal)"
-    }
-    python3 migrate_analytics_indexes.py || {
-      echo "WARN: migrate_analytics_indexes.py failed (non-fatal)"
-    }
-    python3 migrate_product_name_length.py || {
-      echo "WARN: migrate_product_name_length.py failed (non-fatal)"
-    }
-    python3 migrate_receipt_design.py || {
-      echo "WARN: migrate_receipt_design.py failed (non-fatal)"
-    }
-    python3 migrate_products_list_index.py || {
-      echo "WARN: migrate_products_list_index.py failed (non-fatal)"
-    }
-  fi
-  echo "[migrate] background migrations finished"
-}
-
-if [ "${SKIP_STARTUP_MIGRATIONS:-0}" != "1" ]; then
-  _run_migrations &
-else
-  echo "[migrate] SKIP_STARTUP_MIGRATIONS=1 — skipped"
-fi
 
 PORT="${PORT:-8000}"
 WORKERS="${WEB_CONCURRENCY:-2}"
 GUNICORN_TIMEOUT="${GUNICORN_TIMEOUT:-180}"
+
+if [ "${SKIP_STARTUP_MIGRATIONS:-0}" != "1" ]; then
+  if [ -n "${DATABASE_URL:-}" ] && echo "$DATABASE_URL" | grep -qE '^postgres(ql)?://'; then
+    echo "[migrate] foreground schema init starting"
+    python3 scripts/render_db_init.py
+    # Mark workers so FastAPI startup skips competing create_all bootstrap.
+    export POS_SCHEMA_INIT_DONE=1
+    echo "[migrate] foreground schema init finished"
+  else
+    echo "[migrate] non-PostgreSQL or empty DATABASE_URL — skipping cloud schema init"
+  fi
+else
+  echo "[migrate] SKIP_STARTUP_MIGRATIONS=1 — skipped"
+fi
 
 if [ "${USE_UVICORN_ONLY:-0}" = "1" ]; then
   echo "[start] uvicorn only (USE_UVICORN_ONLY=1) on 0.0.0.0:${PORT}"

@@ -153,27 +153,8 @@ def _ensure_financial_accuracy_schema() -> None:
         logging.warning("Could not ensure financial accuracy schema: %s", e)
 
 
-def _deferred_db_bootstrap() -> None:
-    """Run after bind so Render sees an open PORT before slow Postgres work."""
-    try:
-        Base.metadata.create_all(bind=engine)
-    except Exception as e:
-        logging.warning(
-            "Could not run create_all on startup: %s. DB will retry on first use.",
-            e,
-        )
-    try:
-        _ensure_sales_client_sale_id_column()
-    except Exception as e:
-        logging.warning("client_sale_id bootstrap failed: %s", e)
-    try:
-        _ensure_financial_accuracy_schema()
-    except Exception as e:
-        logging.warning("financial accuracy schema bootstrap failed: %s", e)
-    try:
-        ImportJob.__table__.create(bind=engine, checkfirst=True)
-    except Exception as e:
-        logging.warning("Could not ensure import_jobs table: %s", e)
+def _ensure_chart_of_accounts_only() -> None:
+    """Idempotent CoA seed — safe after pre-start schema init."""
     try:
         with SessionLocal() as db:
             initialize_chart_of_accounts(db)
@@ -183,6 +164,39 @@ def _deferred_db_bootstrap() -> None:
             "Could not initialize Chart of Accounts: %s. Accounting features will be disabled until COA is initialized.",
             e,
         )
+
+
+def _deferred_db_bootstrap() -> None:
+    """Local/dev (or starts without render_db_init) schema safety net.
+
+    On PostgreSQL, takes the same advisory lock as ``scripts/render_db_init.py``
+    so concurrent Gunicorn workers do not race ``create_all``. When
+    ``POS_SCHEMA_INIT_DONE=1`` (set by render_start after successful init),
+    FastAPI startup skips this path entirely.
+    """
+    from .schema_init import postgres_schema_lock
+
+    with postgres_schema_lock(engine):
+        try:
+            Base.metadata.create_all(bind=engine)
+        except Exception as e:
+            logging.warning(
+                "Could not run create_all on startup: %s. DB will retry on first use.",
+                e,
+            )
+        try:
+            _ensure_sales_client_sale_id_column()
+        except Exception as e:
+            logging.warning("client_sale_id bootstrap failed: %s", e)
+        try:
+            _ensure_financial_accuracy_schema()
+        except Exception as e:
+            logging.warning("financial accuracy schema bootstrap failed: %s", e)
+        try:
+            ImportJob.__table__.create(bind=engine, checkfirst=True)
+        except Exception as e:
+            logging.warning("Could not ensure import_jobs table: %s", e)
+        _ensure_chart_of_accounts_only()
 
 
 app = FastAPI(title="Raspberry Pi Offline POS", docs_url=None, redoc_url=None)
@@ -293,7 +307,18 @@ async def startup_event():
 
     log_client_build(POS_CLIENT_BUILD, POS_CLIENT_BUILD_SOURCE)
 
-    asyncio.create_task(asyncio.to_thread(_deferred_db_bootstrap))
+    from .schema_init import schema_init_already_done
+
+    if schema_init_already_done():
+        # Render: scripts/render_db_init.py already created schema before workers.
+        logging.info(
+            "POS_SCHEMA_INIT_DONE set — skipping competing create_all bootstrap"
+        )
+        asyncio.create_task(asyncio.to_thread(_ensure_chart_of_accounts_only))
+    else:
+        # Local SQLite / non-Render starts: await bootstrap so requests cannot
+        # race an incomplete schema (no fire-and-forget create_all thread).
+        await asyncio.to_thread(_deferred_db_bootstrap)
 
     # JWT secret is validated at import (app.security_config / app.auth). No fallback.
     logging.info("JWT configuration loaded from %s (secret not logged).", "JWT_SECRET_KEY")

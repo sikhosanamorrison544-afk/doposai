@@ -31,14 +31,9 @@ def main() -> int:
             Base.metadata.tables["billing_logs"],
         ],
     )
-    try:
-        from alembic.config import Config
-        from alembic import command
-
-        command.stamp(Config("alembic.ini"), "head")
-        print("Stamped Alembic revision to head.")
-    except Exception as exc:
-        print("Note: could not stamp Alembic (tables still created):", exc)
+    # Do not alembic stamp here: stamping conceals failed/partial upgrades and
+    # skips complimentary-grant revisions. Prefer ``alembic upgrade head`` from
+    # scripts/render_db_init.py (or manual ops).
     print("Done.")
     return 0
 

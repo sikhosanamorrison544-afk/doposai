@@ -13,11 +13,11 @@ Creates / ensures:
   - CoA 1050 / 1450 / 3300 when chart already exists
 
 Usage:
-  python3 migrate_financial_accuracy.py              # apply
-  python3 migrate_financial_accuracy.py --dry-run    # report only
-  python3 migrate_financial_accuracy.py --verify     # exit 1 if checklist fails
+  python3 migrate_financial_accuracy.py              # apply (schema + safe backfills)
+  python3 migrate_financial_accuracy.py --dry-run    # report only (no mutations)
+  python3 migrate_financial_accuracy.py --verify     # read-only checklist; exit 1 if missing
 
-Preferred deploy timing: **before** application deploy (manual or Render pre-deploy).
+Preferred deploy timing: ``scripts/render_db_init.py`` runs apply, then ``--verify``.
 Do not rely solely on app startup create_all for production.
 """
 from __future__ import annotations
@@ -45,12 +45,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print verification checklist without mutating schema",
+        help="Print verification checklist without mutating schema or data",
     )
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="Exit 0 only if all required schema checks pass",
+        help="Read-only checklist; exit 1 if any required item is missing (no mutations)",
     )
     parser.add_argument(
         "--no-create-tables",
@@ -59,15 +59,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.dry_run:
+    # Verification-only paths must never call ensure_* (which backfills rows).
+    if args.verify or args.dry_run:
         checklist = verify_financial_schema(engine)
+        label = "DRY-RUN" if args.dry_run else "VERIFY"
         for key, ok in checklist.items():
-            logger.info("DRY-RUN %s = %s", key, ok)
+            logger.info("%s %s = %s", label, key, ok)
         missing = [k for k, ok in checklist.items() if not ok]
         if missing:
-            logger.warning("Missing before migrate: %s", ", ".join(missing))
-            return 2
-        logger.info("DRY-RUN: all checklist items already present")
+            logger.error("Schema checklist failed: %s", ", ".join(missing))
+            return 2 if args.dry_run else 1
+        logger.info("%s: all checklist items present", label)
         return 0
 
     report = ensure_financial_accuracy_schema(
@@ -77,12 +79,11 @@ def main(argv: list[str] | None = None) -> int:
 
     checklist = verify_financial_schema(engine)
     for key, ok in checklist.items():
-        logger.info("VERIFY %s = %s", key, ok)
+        logger.info("POST-APPLY %s = %s", key, ok)
     missing = [k for k, ok in checklist.items() if not ok]
-    if args.verify or missing:
-        if missing:
-            logger.error("Schema checklist failed: %s", ", ".join(missing))
-            return 1
+    if missing:
+        logger.error("Schema checklist failed after apply: %s", ", ".join(missing))
+        return 1
     logger.info("Financial accuracy migration complete.")
     return 0
 

@@ -6,9 +6,11 @@ import os
 from .config import APP_ENV
 
 # Ollama pre-warm competes with POS/API on small Render instances.
+# Default off for production and staging so cloud boots do not probe AI
+# unless DISABLE_STARTUP_OLLAMA=0 is set explicitly.
 DISABLE_STARTUP_OLLAMA = os.environ.get(
     "DISABLE_STARTUP_OLLAMA",
-    "1" if APP_ENV == "production" else "0",
+    "1" if APP_ENV in ("production", "prod", "staging") else "0",
 ).strip().lower() in ("1", "true", "yes")
 
 # Return 202 before parsing when upload is at least this large (bytes).
