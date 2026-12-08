@@ -122,8 +122,10 @@
             tid + '">Open details</button>' +
             '<button type="button" class="pt-actions-item js-edit-profile" data-tenant-id="' +
             tid + '">Edit profile</button>' +
+            '<button type="button" class="pt-actions-item js-grant-free" data-tenant-id="' +
+            tid + '">Grant Free Access</button>' +
             '<button type="button" class="pt-actions-item js-grant-sub" data-tenant-id="' +
-            tid + '">Grant / free access</button>' +
+            tid + '">Grant subscription</button>' +
             '<button type="button" class="pt-actions-item pt-actions-item--danger js-revoke-sub" data-tenant-id="' +
             tid + '">Revoke subscription</button>' +
             '<button type="button" class="pt-actions-item ' +
@@ -490,6 +492,19 @@
 
     function bindGrantRevokeButtons(root) {
         if (!root) return;
+        root.querySelectorAll('button.js-grant-free').forEach((btn) => {
+            if (btn.dataset.wiredFreeGrant === '1') return;
+            btn.dataset.wiredFreeGrant = '1';
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const bizBody = document.getElementById('platform-tenants-body');
+                if (bizBody) closeAllActionsMenus(bizBody);
+                const id = btn.getAttribute('data-tenant-id');
+                const row = _tenantsById.get(id);
+                if (!row) return;
+                openFreeAccessModal(row);
+            });
+        });
         root.querySelectorAll('button.js-grant-sub').forEach((btn) => {
             if (btn.dataset.wiredGrant === '1') return;
             btn.dataset.wiredGrant = '1';
@@ -1086,6 +1101,9 @@
     function renderSubscriptionActionsCell(r) {
         const tid = escapeHtml(String(r.id));
         return (
+            '<button type="button" class="platform-btn platform-btn--secondary js-grant-free" data-tenant-id="' +
+            tid +
+            '" style="min-height:32px;padding:0 10px;margin:0 6px 4px 0;background:#0369a1;color:#fff;border:none;">Grant Free Access</button>' +
             '<button type="button" class="platform-btn platform-btn--secondary js-grant-sub" data-tenant-id="' +
             tid +
             '" style="min-height:32px;padding:0 10px;margin:0 6px 4px 0;">Grant subscription</button>' +
@@ -1239,11 +1257,27 @@
                           .join('<br>')
                     : 'No events') +
                 '</div>' +
-                '<p style="margin-top:14px;">' +
+                '<p style="margin-top:14px;display:flex;flex-wrap:wrap;gap:8px;">' +
+                '<button type="button" class="platform-btn platform-btn--secondary js-grant-free-detail" data-tenant-id="' +
+                escapeHtml(String(t.id)) +
+                '" style="background:#0369a1;color:#fff;border:none;">Grant Free Access</button>' +
                 '<button type="button" class="platform-btn platform-btn--secondary js-edit-profile-detail" data-tenant-id="' +
                 escapeHtml(String(t.id)) +
                 '">Edit business profile</button>' +
                 '</p></div>';
+            const freeDetailBtn = panel.querySelector('.js-grant-free-detail');
+            if (freeDetailBtn) {
+                freeDetailBtn.addEventListener('click', () => {
+                    const row = _tenantsById.get(String(t.id)) || {
+                        id: t.id,
+                        business_name: t.business_name,
+                        owner_name: t.owner_name,
+                        phone: t.phone,
+                        email: t.email,
+                    };
+                    openFreeAccessModal(row);
+                });
+            }
             const editBtn = panel.querySelector('.js-edit-profile-detail');
             if (editBtn) {
                 editBtn.addEventListener('click', () => {
@@ -2138,72 +2172,385 @@
         }
     }
 
-    function wireCompGrantModal() {
-        const backdrop = document.getElementById('comp-grant-modal-backdrop');
-        const cancel = document.getElementById('comp-grant-modal-cancel');
-        const confirmBtn = document.getElementById('comp-grant-modal-confirm');
-        const openBtn = document.getElementById('open-comp-grant-btn');
-        const msg = document.getElementById('comp-grant-modal-msg');
-        const close = () => {
-            if (backdrop) backdrop.classList.remove('visible');
-            if (msg) {
-                msg.textContent = '';
-                msg.classList.remove('error', 'success');
-            }
+    function getFreeAccessModal() {
+        return {
+            backdrop: document.getElementById('free-access-modal-backdrop'),
+            businessName: document.getElementById('free-access-business-name'),
+            pickerWrap: document.getElementById('free-access-business-picker-wrap'),
+            picker: document.getElementById('free-access-business-select'),
+            status: document.getElementById('free-access-status'),
+            days: document.getElementById('free-access-days'),
+            plan: document.getElementById('free-access-plan'),
+            reason: document.getElementById('free-access-reason'),
+            note: document.getElementById('free-access-note'),
+            review: document.getElementById('free-access-review'),
+            msg: document.getElementById('free-access-modal-msg'),
+            cancelBtn: document.getElementById('free-access-modal-cancel'),
+            reviewBtn: document.getElementById('free-access-review-btn'),
+            confirmBtn: document.getElementById('free-access-confirm-btn'),
+            revokeBtn: document.getElementById('free-access-revoke-btn'),
+            kindPermanent: document.getElementById('free-access-kind-permanent'),
+            kindTimed: document.getElementById('free-access-kind-timed'),
         };
-        if (openBtn) {
-            openBtn.addEventListener('click', () => {
-                if (backdrop) backdrop.classList.add('visible');
-            });
+    }
+
+    function setFreeAccessMessage(text, kind) {
+        const m = getFreeAccessModal();
+        if (!m.msg) return;
+        m.msg.textContent = text || '';
+        m.msg.classList.remove('error', 'success');
+        if (kind) m.msg.classList.add(kind);
+    }
+
+    function freeAccessKind() {
+        const timed = document.getElementById('free-access-kind-timed');
+        return timed && timed.checked ? 'timed' : 'permanent';
+    }
+
+    function syncFreeAccessDaysField() {
+        const m = getFreeAccessModal();
+        if (!m.days) return;
+        const timed = freeAccessKind() === 'timed';
+        m.days.disabled = !timed;
+        if (timed && (!m.days.value || parseInt(m.days.value, 10) < 1)) {
+            m.days.value = '30';
         }
-        if (cancel) cancel.addEventListener('click', close);
-        if (backdrop) {
-            backdrop.addEventListener('click', (e) => {
-                if (e.target === backdrop) close();
-            });
+    }
+
+    function resetFreeAccessReview() {
+        const m = getFreeAccessModal();
+        if (m.review) {
+            m.review.style.display = 'none';
+            m.review.innerHTML = '';
         }
-        if (confirmBtn) {
-            confirmBtn.addEventListener('click', async () => {
-                const tenantId = parseInt((document.getElementById('comp-grant-tenant') || {}).value, 10);
-                if (!tenantId) {
-                    if (msg) {
-                        msg.textContent = 'Enter a business ID.';
-                        msg.classList.add('error');
-                    }
+        if (m.confirmBtn) m.confirmBtn.style.display = 'none';
+        if (m.reviewBtn) m.reviewBtn.style.display = '';
+    }
+
+    function populateFreeAccessBusinessPicker() {
+        const m = getFreeAccessModal();
+        if (!m.picker) return;
+        const rows = Array.from(_tenantsById.values()).sort((a, b) =>
+            String(a.business_name || '').localeCompare(String(b.business_name || '')),
+        );
+        m.picker.innerHTML =
+            '<option value="">Choose a business…</option>' +
+            rows
+                .map(
+                    (r) =>
+                        '<option value="' +
+                        escapeHtml(String(r.id)) +
+                        '">' +
+                        escapeHtml(r.business_name || 'Business #' + r.id) +
+                        '</option>',
+                )
+                .join('');
+    }
+
+    function freeAccessTenantId() {
+        const m = getFreeAccessModal();
+        if (m.backdrop && m.backdrop.dataset.tenantId) {
+            return m.backdrop.dataset.tenantId;
+        }
+        if (m.picker && m.picker.value) return m.picker.value;
+        return null;
+    }
+
+    function renderFreeAccessStatus(sub, loading) {
+        const m = getFreeAccessModal();
+        if (!m.status) return;
+        if (loading) {
+            m.status.textContent = 'Loading current access status…';
+            if (m.revokeBtn) m.revokeBtn.style.display = 'none';
+            return;
+        }
+        if (!sub) {
+            m.status.textContent = 'Could not load access status.';
+            if (m.revokeBtn) m.revokeBtn.style.display = 'none';
+            return;
+        }
+        const cg = activeComplimentaryGrant(sub);
+        const lines = entitlementSummaryLines(sub);
+        if (cg) {
+            if (cg.permanent || !cg.ends_at) {
+                lines.push('Free access: permanent (until revoked)');
+            } else {
+                lines.push('Free access expires: ' + formatDate(cg.ends_at));
+            }
+        } else {
+            lines.push('No active complimentary free access.');
+        }
+        m.status.innerHTML =
+            '<strong>Current access status</strong><ul>' +
+            lines.map((l) => '<li>' + escapeHtml(l) + '</li>').join('') +
+            '</ul>';
+        if (m.revokeBtn) {
+            m.revokeBtn.style.display = cg ? '' : 'none';
+            m.revokeBtn.dataset.grantId = cg ? String(cg.id) : '';
+        }
+    }
+
+    async function refreshFreeAccessStatus(tenantId) {
+        renderFreeAccessStatus(null, true);
+        try {
+            const sub = await fetchTenantSubscription(tenantId);
+            renderFreeAccessStatus(sub, false);
+            return sub;
+        } catch (e) {
+            renderFreeAccessStatus(null, false);
+            setFreeAccessMessage(e.message || 'Could not load status', 'error');
+            return null;
+        }
+    }
+
+    function closeFreeAccessModal() {
+        const m = getFreeAccessModal();
+        if (!m.backdrop) return;
+        m.backdrop.classList.remove('visible');
+        delete m.backdrop.dataset.tenantId;
+        setFreeAccessMessage('');
+        resetFreeAccessReview();
+    }
+
+    async function openFreeAccessModal(row) {
+        const m = getFreeAccessModal();
+        if (!m.backdrop) return;
+        resetFreeAccessReview();
+        setFreeAccessMessage('');
+        if (m.kindPermanent) m.kindPermanent.checked = true;
+        if (m.kindTimed) m.kindTimed.checked = false;
+        if (m.days) m.days.value = '30';
+        if (m.plan) m.plan.value = (row && (row.effective_plan || row.plan)) || 'pro';
+        if (m.reason) m.reason.value = 'support';
+        if (m.note) m.note.value = '';
+        syncFreeAccessDaysField();
+
+        if (row && row.id != null) {
+            m.backdrop.dataset.tenantId = String(row.id);
+            if (m.pickerWrap) m.pickerWrap.style.display = 'none';
+            if (m.businessName) m.businessName.textContent = row.business_name || 'Business #' + row.id;
+            m.backdrop.classList.add('visible');
+            await refreshFreeAccessStatus(row.id);
+        } else {
+            delete m.backdrop.dataset.tenantId;
+            populateFreeAccessBusinessPicker();
+            if (m.pickerWrap) m.pickerWrap.style.display = '';
+            if (m.picker) m.picker.value = '';
+            if (m.businessName) m.businessName.textContent = 'Select a business';
+            renderFreeAccessStatus(null, false);
+            if (m.status) {
+                m.status.textContent = 'Select a business to view access status.';
+            }
+            if (m.revokeBtn) m.revokeBtn.style.display = 'none';
+            m.backdrop.classList.add('visible');
+        }
+    }
+
+    function buildFreeAccessReviewHtml(businessName, permanent, days, plan, reason) {
+        const duration = permanent
+            ? 'Permanent (no expiry — until revoked)'
+            : days + ' day' + (days === 1 ? '' : 's') + ' (time-limited)';
+        return (
+            '<strong>Confirm Grant Free Access</strong>' +
+            '<ul>' +
+            '<li>Business: <strong>' +
+            escapeHtml(businessName || '—') +
+            '</strong></li>' +
+            '<li>Access: ' +
+            escapeHtml(duration) +
+            '</li>' +
+            '<li>Plan: ' +
+            escapeHtml(plan) +
+            '</li>' +
+            '<li>Reason: ' +
+            escapeHtml(reason) +
+            '</li>' +
+            '<li>No payment record will be created.</li>' +
+            '</ul>' +
+            '<p style="margin:8px 0 0;font-size:12px;color:rgba(26,26,26,0.7);">Click <strong>Confirm grant</strong> to apply.</p>'
+        );
+    }
+
+    function reviewFreeAccessGrant() {
+        const m = getFreeAccessModal();
+        const tenantId = freeAccessTenantId();
+        if (!tenantId) {
+            setFreeAccessMessage('Select a business first.', 'error');
+            return;
+        }
+        const permanent = freeAccessKind() === 'permanent';
+        const days = m.days ? parseInt(m.days.value, 10) : 0;
+        if (!permanent && (!days || days < 1 || days > 3650)) {
+            setFreeAccessMessage('Enter a valid number of days (1–3650).', 'error');
+            return;
+        }
+        const row = _tenantsById.get(String(tenantId));
+        const name =
+            (m.businessName && m.businessName.textContent) ||
+            (row && row.business_name) ||
+            'Business #' + tenantId;
+        if (m.review) {
+            m.review.style.display = '';
+            m.review.innerHTML = buildFreeAccessReviewHtml(
+                name,
+                permanent,
+                days,
+                (m.plan && m.plan.value) || 'pro',
+                (m.reason && m.reason.value) || 'support',
+            );
+        }
+        if (m.confirmBtn) m.confirmBtn.style.display = '';
+        if (m.reviewBtn) m.reviewBtn.style.display = 'none';
+        setFreeAccessMessage('Review the grant details, then confirm.', '');
+    }
+
+    async function submitFreeAccessGrant() {
+        const m = getFreeAccessModal();
+        const tenantId = freeAccessTenantId();
+        if (!tenantId) {
+            setFreeAccessMessage('Select a business first.', 'error');
+            return;
+        }
+        const permanent = freeAccessKind() === 'permanent';
+        const days = m.days ? parseInt(m.days.value, 10) : 0;
+        if (!permanent && (!days || days < 1 || days > 3650)) {
+            setFreeAccessMessage('Enter a valid number of days (1–3650).', 'error');
+            return;
+        }
+        if (m.confirmBtn) m.confirmBtn.disabled = true;
+        if (m.reviewBtn) m.reviewBtn.disabled = true;
+        setFreeAccessMessage('Granting free access…', '');
+        try {
+            const res = await platformFetchJson('/api/platform/complimentary-grants', {
+                method: 'POST',
+                body: {
+                    tenant_id: parseInt(tenantId, 10),
+                    plan: (m.plan && m.plan.value) || 'pro',
+                    reason: (m.reason && m.reason.value) || 'support',
+                    note: m.note && m.note.value.trim() ? m.note.value.trim() : null,
+                    permanent: permanent,
+                    duration_days: permanent ? null : days,
+                },
+            });
+            const grant = res.grant || {};
+            const sub = res.subscription || {};
+            const accessLine =
+                grant.permanent || !grant.ends_at
+                    ? 'permanent (until revoked)'
+                    : 'expires ' + formatDate(grant.ends_at);
+            setFreeAccessMessage(
+                'Free access granted. Status: ' +
+                    (sub.effective_status || 'complimentary') +
+                    ' · Access: ' +
+                    accessLine +
+                    ' · access_allowed=' +
+                    (sub.access_allowed ? 'true' : 'false'),
+                'success',
+            );
+            await loadTenants();
+            if (typeof loadGrants === 'function') await loadGrants();
+            await refreshTenantDetailIfOpen(tenantId);
+            await refreshFreeAccessStatus(tenantId);
+            resetFreeAccessReview();
+        } catch (e) {
+            setFreeAccessMessage(e.message || 'Grant failed', 'error');
+        } finally {
+            if (m.confirmBtn) m.confirmBtn.disabled = false;
+            if (m.reviewBtn) m.reviewBtn.disabled = false;
+        }
+    }
+
+    async function revokeFreeAccessFromModal() {
+        const m = getFreeAccessModal();
+        const grantId = m.revokeBtn && m.revokeBtn.dataset.grantId;
+        const tenantId = freeAccessTenantId();
+        if (!grantId) {
+            setFreeAccessMessage('No active free access to revoke.', 'error');
+            return;
+        }
+        if (!confirm('Revoke free access for this business? Access stops immediately.')) return;
+        if (m.revokeBtn) m.revokeBtn.disabled = true;
+        try {
+            const res = await platformFetchJson(
+                '/api/platform/complimentary-grants/' + grantId + '/revoke',
+                {
+                    method: 'POST',
+                    body: { reason: 'Revoked from Grant Free Access modal' },
+                },
+            );
+            const sub = res.subscription || {};
+            setFreeAccessMessage(
+                'Free access revoked. effective_status=' +
+                    (sub.effective_status || '—') +
+                    ', access_allowed=' +
+                    (sub.access_allowed ? 'true' : 'false'),
+                'success',
+            );
+            await loadTenants();
+            if (typeof loadGrants === 'function') await loadGrants();
+            if (tenantId) {
+                await refreshTenantDetailIfOpen(tenantId);
+                await refreshFreeAccessStatus(tenantId);
+            }
+            resetFreeAccessReview();
+        } catch (e) {
+            setFreeAccessMessage(e.message || 'Revoke failed', 'error');
+        } finally {
+            if (m.revokeBtn) m.revokeBtn.disabled = false;
+        }
+    }
+
+    function wireFreeAccessModal() {
+        const m = getFreeAccessModal();
+        if (!m.backdrop) return;
+        if (m.cancelBtn) m.cancelBtn.addEventListener('click', closeFreeAccessModal);
+        if (m.reviewBtn) m.reviewBtn.addEventListener('click', reviewFreeAccessGrant);
+        if (m.confirmBtn) m.confirmBtn.addEventListener('click', submitFreeAccessGrant);
+        if (m.revokeBtn) m.revokeBtn.addEventListener('click', revokeFreeAccessFromModal);
+        if (m.kindPermanent) m.kindPermanent.addEventListener('change', () => {
+            syncFreeAccessDaysField();
+            resetFreeAccessReview();
+        });
+        if (m.kindTimed) m.kindTimed.addEventListener('change', () => {
+            syncFreeAccessDaysField();
+            resetFreeAccessReview();
+        });
+        if (m.days) {
+            m.days.addEventListener('input', resetFreeAccessReview);
+        }
+        if (m.plan) m.plan.addEventListener('change', resetFreeAccessReview);
+        if (m.reason) m.reason.addEventListener('change', resetFreeAccessReview);
+        if (m.picker) {
+            m.picker.addEventListener('change', async () => {
+                resetFreeAccessReview();
+                const id = m.picker.value;
+                if (!id) {
+                    delete m.backdrop.dataset.tenantId;
+                    if (m.businessName) m.businessName.textContent = 'Select a business';
+                    if (m.status) m.status.textContent = 'Select a business to view access status.';
+                    if (m.revokeBtn) m.revokeBtn.style.display = 'none';
                     return;
                 }
-                const duration = (document.getElementById('comp-grant-duration') || {}).value || 'permanent';
-                const permanent = duration === 'permanent';
-                confirmBtn.disabled = true;
-                try {
-                    await platformFetchJson('/api/platform/complimentary-grants', {
-                        method: 'POST',
-                        body: {
-                            tenant_id: tenantId,
-                            plan: (document.getElementById('comp-grant-plan') || {}).value || 'pro',
-                            reason: (document.getElementById('comp-grant-reason') || {}).value || 'support',
-                            note: ((document.getElementById('comp-grant-note') || {}).value || '').trim() || null,
-                            permanent: permanent,
-                            duration_days: permanent ? null : parseInt(duration, 10),
-                        },
-                    });
-                    if (msg) {
-                        msg.textContent = 'Grant created.';
-                        msg.classList.remove('error');
-                        msg.classList.add('success');
-                    }
-                    close();
-                    await loadGrants();
-                    await loadTenants();
-                } catch (e) {
-                    if (msg) {
-                        msg.textContent = e.message || 'Failed';
-                        msg.classList.add('error');
-                    }
-                } finally {
-                    confirmBtn.disabled = false;
+                m.backdrop.dataset.tenantId = id;
+                const row = _tenantsById.get(id);
+                if (m.businessName) {
+                    m.businessName.textContent =
+                        (row && row.business_name) || 'Business #' + id;
                 }
+                await refreshFreeAccessStatus(id);
             });
+        }
+        m.backdrop.addEventListener('click', (e) => {
+            if (e.target === m.backdrop) closeFreeAccessModal();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && m.backdrop.classList.contains('visible')) {
+                closeFreeAccessModal();
+            }
+        });
+        const openBtn = document.getElementById('open-comp-grant-btn');
+        if (openBtn) {
+            openBtn.addEventListener('click', () => openFreeAccessModal(null));
         }
     }
 
@@ -2233,7 +2580,7 @@
 
         wireResetModal();
         wireGrantModal();
-        wireCompGrantModal();
+        wireFreeAccessModal();
         wireEditProfileModal();
         wireOnboardWizard();
 
