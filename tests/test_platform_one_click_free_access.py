@@ -216,6 +216,76 @@ def test_actions_cell_exposes_grant_free_access():
     assert "Grant Free Access" in sub_chunk
 
 
+def _open_free_access_modal_source() -> str:
+    js = Path("static/js/platform-tenants.js").read_text(encoding="utf-8")
+    start = js.find("async function openFreeAccessModal")
+    assert start >= 0
+    end = js.find("\n    function buildFreeAccessReviewHtml", start)
+    assert end > start
+    return js[start:end]
+
+
+def test_grants_section_does_not_preload_tenants_but_modal_loads_when_cache_empty():
+    """Opening Grants first must still be able to fill the business picker."""
+    js = Path("static/js/platform-tenants.js").read_text(encoding="utf-8")
+    # Grants section historically only loads grant rows — not the tenant cache.
+    assert "else if (name === 'grants') await loadGrants();" in js
+    assert "await loadSection('overview')" in js
+
+    modal = _open_free_access_modal_source()
+    # Empty-cache path (Grants → Grant free access without visiting Businesses)
+    assert "_tenantsById.size === 0" in modal
+    assert "await loadTenants()" in modal
+    assert "populateFreeAccessBusinessPicker()" in modal
+    # Populate only after a successful load attempt for the empty-cache path
+    empty_branch = modal[modal.find("_tenantsById.size === 0") :]
+    assert empty_branch.find("await loadTenants()") < empty_branch.find(
+        "populateFreeAccessBusinessPicker()"
+    )
+
+
+def test_free_access_modal_shows_error_when_tenant_load_fails():
+    modal = _open_free_access_modal_source()
+    assert "Could not load businesses" in modal
+    assert "error" in modal
+    # Failed load must not leave a silent empty "choose a business" list
+    assert "Could not load businesses</option>" in modal or (
+        "Could not load businesses" in modal and "return;" in modal
+    )
+    fail_branch = modal[modal.find("if (!loaded)") :]
+    assert "return;" in fail_branch
+    assert fail_branch.find("return;") < fail_branch.find(
+        "populateFreeAccessBusinessPicker()"
+    ) or "populateFreeAccessBusinessPicker()" not in fail_branch
+
+
+def test_free_access_modal_row_path_skips_business_picker_load():
+    """Per-row Grant Free Access keeps the preselected tenant and hides picker."""
+    modal = _open_free_access_modal_source()
+    row_branch = modal[
+        modal.find("if (row && row.id != null)") : modal.find("} else {")
+    ]
+    assert "m.backdrop.dataset.tenantId = String(row.id)" in row_branch
+    assert "pickerWrap" in row_branch and "display = 'none'" in row_branch
+    assert "await loadTenants()" not in row_branch
+    assert "populateFreeAccessBusinessPicker()" not in row_branch
+    assert "await refreshFreeAccessStatus(row.id)" in row_branch
+
+
+def test_load_tenants_coalesces_in_flight_requests_and_reports_success():
+    js = Path("static/js/platform-tenants.js").read_text(encoding="utf-8")
+    assert "let _tenantsLoadPromise = null;" in js
+    start = js.find("function loadTenants()")
+    assert start >= 0
+    end = js.find("\n    function renderTenantRows", start)
+    assert end > start
+    chunk = js[start:end]
+    assert "if (_tenantsLoadPromise) return _tenantsLoadPromise;" in chunk
+    assert "return true;" in chunk
+    assert "return false;" in chunk
+    assert "_tenantsLoadPromise = null;" in chunk
+
+
 # ── Backend: permanent / timed / auth / isolation / audit / revoke ────────────
 
 
